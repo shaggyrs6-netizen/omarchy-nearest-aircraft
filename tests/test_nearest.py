@@ -303,6 +303,77 @@ class NearestTests(unittest.TestCase):
             with self.assertRaises(n.FeedError) as context:n.fetch(HOME)
             self.assertEqual(context.exception.code,429);self.assertEqual(context.exception.retry_after,120)
 
+class FeedRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.now = NOW
+        n.control(self.directory, dict(action="home", **HOME))
+
+    def run_worker(self, responses, report_count):
+        requests = []
+        reports = []
+        responses = iter(responses)
+
+        def fetch(*_args):
+            requests.append(self.now)
+            result = next(responses)
+            if isinstance(result, Exception):
+                raise result
+            return {"now": self.now * 1000, "ac": []}
+
+        def emit(data):
+            reports.append(data["state"])
+            if len(reports) == report_count:
+                n.stopping = True
+
+        def sleep(seconds):
+            self.now += seconds
+            self.assertLess(self.now, NOW + 3000, "worker never reached the expected state")
+
+        with (patch.object(n, "fetch", side_effect=fetch),
+              patch.object(n, "emit", side_effect=emit),
+              patch.object(n, "stopping", False),
+              patch.object(n.time, "sleep", side_effect=sleep),
+              patch.object(n.time, "time", side_effect=lambda: self.now),
+              patch.object(n.time, "monotonic", side_effect=lambda: self.now),
+              patch.object(n.fcntl, "flock", wraps=n.fcntl.flock) as lock):
+            try:
+                self.assertEqual(n.worker(self.directory), 0)
+            finally:
+                if lock.called:
+                    os.close(lock.call_args.args[0])
+        return requests, reports
+
+    def test_outage_recovers_after_more_than_three_failures_and_caps_backoff(self):
+        errors = [n.FeedError(status) for status in (0, 503, 408, 0, 502, 0, 503)]
+        requests, reports = self.run_worker([*errors, None], 8)
+        self.assertEqual(reports, ["offline"] * 7 + ["empty"])
+        self.assertEqual([b - a for a, b in zip(requests, requests[1:])],
+                         [20, 40, 80, 160, 320, 600, 600])
+        circuit = n.read_local(self.directory / "circuit.json")
+        self.assertEqual(circuit["failures"], 0)
+        self.assertFalse(circuit["blocked"])
+        self.assertNotIn("httpStatus", circuit)
+
+    def test_rate_limit_survives_worker_restart_and_honours_retry_after(self):
+        requests, reports = self.run_worker([n.FeedError(429, 900)], 1)
+        self.assertEqual((requests, reports), ([NOW], ["rateLimited"]))
+        circuit = n.read_local(self.directory / "circuit.json")
+        self.assertEqual(circuit["nextAllowedAt"], NOW + 900)
+        self.assertFalse(circuit["blocked"])
+        requests, reports = self.run_worker([None], 2)
+        self.assertEqual((requests, reports), ([NOW + 900], ["rateLimited", "empty"]))
+
+    def test_provider_restriction_still_requires_manual_retry(self):
+        requests, reports = self.run_worker([n.FeedError(403)], 1)
+        self.assertEqual((requests, reports), ([NOW], ["blocked"]))
+        self.now = NOW + 100
+        requests, reports = self.run_worker([], 1)
+        self.assertEqual((requests, reports), ([], ["blocked"]))
+
+
 class LocalStateTests(unittest.TestCase):
     def test_coordinates_private_and_not_returned(self):
         with tempfile.TemporaryDirectory() as d:

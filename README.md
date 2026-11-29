@@ -120,7 +120,7 @@ ADSB.fi receives a search centre **rounded to 0.1 degrees** and an expanded radi
 
 Selecting **Any range** for the watchlist sends your saved registrations to ADSB.fi to look them up. **Selected range** checks those registrations locally. Any-range squawk requests send the selected emergency codes.
 
-One Python worker is shared across bar instances. A lock and persisted request budget prevent duplicate polling during reloads. Requests use fixed HTTPS sources, connection/overall timeouts, response-size limits, backoff and a three-failure circuit breaker. Provider 4xx restrictions stop automatic requests; manual retry preserves the provider cooldown.
+One Python worker is shared across bar instances. A lock and persisted request budget prevent duplicate polling during reloads. Requests use fixed HTTPS sources, connection/overall timeouts and response-size limits. Temporary feed failures retry automatically with backoff from 20 seconds to 10 minutes. HTTP 429 also retries automatically and honours the provider's Retry-After if it asks for a longer wait. Other HTTP 4xx responses stop automatic polling, except 408 (request timeout). Manual retry preserves the provider cooldown.
 
 ## Aircraft identifiers and coverage
 
@@ -134,9 +134,15 @@ Flightradar24 opens a public aircraft page where a registration is known, otherw
 
 ## Updates and troubleshooting
 
-Use Omarchy's normal plugin update controls. After a reviewed update, if the shell retains old QML, `omarchy restart shell` loads the new code. **Do not use `omarchy refresh shell`** to update this plugin: it resets shell configuration.
+Use Omarchy's normal plugin update controls. **Restart the Omarchy shell after every Nearest Aircraft update.** Run this command to load the new service code.
 
-If the bar shows a feed restriction or repeated failure, inspect connectivity and use the popup's retry control. Do not repeatedly reload to bypass a provider cooldown. Status without home coordinates:
+```sh
+omarchy restart shell
+```
+
+Omarchy keeps the aircraft service running during ordinary plugin reloads, so a reload can leave the previous service code active. The restart preserves your saved settings. **Do not use `omarchy refresh shell`** for this step because it resets shell configuration.
+
+If the bar shows **Feed unavailable** or **Feed rate limited**, it will try again automatically. For **Feed stopped**, resolve the provider restriction or earlier feed problem, then use **Retry feed** in the popup. Existing stops saved by an older version still require this one-time retry. Status without home coordinates:
 
 ```sh
 omarchy-shell shaggyrs6.nearest-aircraft.service status
@@ -147,11 +153,12 @@ omarchy-shell shaggyrs6.nearest-aircraft.service status
 ```sh
 ./bin/test
 ./bin/test-gui
+./bin/test-worker
 ```
 
-The first command runs Python selection/privacy/range tests, UI safety checks and Omarchy manifest validation. The second launches an isolated synthetic Qt interaction test for the bar click, browser-button availability and range callback. It does not read your home or poll aircraft data.
+The first command runs Python tests, UI safety checks and Omarchy manifest validation. The second checks bar clicks, popup details and settings in an isolated Qt instance. The third exercises worker replacement and crash recovery with an offline helper. Both Qt checks use test data and leave your home settings and live feed alone.
 
-The ATC lookup uses a bundled FAA snapshot at runtime. Maintainers can refresh it with `./bin/update-atc-data`, review the resulting `atc_us.json`, and run both checks again. The refresh command contacts the FAA data services.
+The ATC lookup uses a bundled FAA snapshot at runtime. Maintainers can refresh it with `./bin/update-atc-data`, review the resulting `atc_us.json`, and rerun the checks above. The refresh command contacts the FAA data services.
 
 ## Licence and attribution
 

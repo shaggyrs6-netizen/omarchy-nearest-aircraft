@@ -38,6 +38,7 @@ Item {
         || (squawkAnyRange && activeSquawkCodes !== "" && squawkCodes.includes(data.nearest.emergencySquawk)))
     readonly property var aircraft: fresh ? data.nearest : null
     property int crashCount: 0
+    property bool readerMature: false
     property bool shuttingDown: false
     property var pendingControl: ({})
     property string lastAction: ""
@@ -45,13 +46,15 @@ Item {
     signal controlFinished(bool success)
 
     function apply(line) {
-        if (line.length > 16384) return
+        if (root.intentionalRestart || line.length > 16384) return
         try {
             var value = JSON.parse(line)
             if (value && value.schema === 1 && typeof value.state === "string") {
                 if (value.state === "error" && root.data.configured === true)
                     value.configured = true
                 root.data = value
+                if (root.readerMature && value.configured === true && (value.state === "ok" || value.state === "empty"))
+                    root.crashCount = 0
             }
         } catch (e) { root.data = {state:"error", configured:root.data.configured === true, nearest:null} }
     }
@@ -90,8 +93,15 @@ Item {
         if (root.shuttingDown || !root.ready || root.readerOptions.length === 0) return
         root.data = {state:"loading", configured:root.data.configured === true, nearest:null}
         root.crashCount = 0
-        if (reader.running) { root.intentionalRestart = true; reader.running = false }
-        restartTimer.restart()
+        if (reader.running) {
+            restartTimer.stop()
+            if (!root.intentionalRestart) {
+                root.intentionalRestart = true
+                reader.running = false
+            }
+        } else {
+            restartTimer.restart()
+        }
     }
     Component.onDestruction: { root.shuttingDown = true; reader.running = false; controller.running = false }
 
@@ -99,17 +109,29 @@ Item {
     // A rescan may rebind the widget settings several times as the bar rebuilds.
     Timer { id:settingsTimer; interval:150; onTriggered:root.syncReaderSettings() }
     Timer { id:restartTimer; interval:1000; onTriggered:if (!root.shuttingDown && !reader.running && root.crashCount<3) reader.running=true }
+    // A startup message is not enough to forgive a crash. Wait for a
+    // successful poll after the worker has survived several polling intervals.
+    Timer { id:readerMaturity; interval:30000; onTriggered:root.readerMature = true }
     Timer { id:controlDeadline; interval:5000; onTriggered:if (controller.running) controller.running=false }
     Process {
         id: reader
         stdinEnabled: true
-        onStarted: reader.write(root.readerWatchTails + "\n")
+        onStarted: {
+            root.readerMature = false
+            readerMaturity.restart()
+            reader.write(root.readerWatchTails + "\n")
+        }
         command: ["python3", "-B", root.helper, "worker"].concat(root.readerOptions)
         running: false
         stdout: SplitParser { splitMarker:"\n"; onRead:function(line) { root.apply(line) } }
         onExited: function(code, status) {
             if (root.shuttingDown) return
-            if (root.intentionalRestart) { root.intentionalRestart = false; return }
+            readerMaturity.stop()
+            if (root.intentionalRestart) {
+                root.intentionalRestart = false
+                restartTimer.restart()
+                return
+            }
             root.crashCount++
             root.data = {state:"error", configured:root.data.configured === true, nearest:null}
             if (root.crashCount<3) restartTimer.restart()

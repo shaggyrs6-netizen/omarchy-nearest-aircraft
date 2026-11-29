@@ -21,6 +21,7 @@ import time
 from urllib.parse import quote
 
 INTERVAL = 10
+FEED_BACKOFF_SECONDS = (20, 40, 80, 160, 320, 600)
 MAX_AGE = 20
 DEFAULT_RANGE_MILES = 70
 MAX_RANGE_MILES = 100
@@ -397,6 +398,7 @@ def control(directory,payload):
             circuit=read_local(directory/'circuit.json',{})
             if isinstance(circuit,dict):
                 circuit['blocked']=False;circuit['failures']=0
+                circuit.pop('httpStatus', None)
                 circuit.pop('wideRetryAt', None)
                 write_local(directory/'circuit.json',circuit)
     else:raise ValueError('location_required')
@@ -513,6 +515,23 @@ def fetch_url(url, shell_parent, timeout='8'):
 def state(code,configured=False,**extra):
     return dict(schema=1,state=code,configured=configured,nearest=None,generatedAt=time.time(),demo=False,**extra)
 
+def feed_failure_state(circuit):
+    if circuit.get('blocked'):
+        return 'blocked'
+    if circuit.get('httpStatus') == 429:
+        return 'rateLimited'
+    return 'offline'
+
+def record_feed_failure(circuit, error, now):
+    status = error.code if isinstance(error, FeedError) else -1
+    retry_after = error.retry_after if isinstance(error, FeedError) else 0
+    previous = circuit.get('failures')
+    failures = min(len(FEED_BACKOFF_SECONDS), previous + 1) if type(previous) is int and previous > 0 else 1
+    delay = max(retry_after, FEED_BACKOFF_SECONDS[failures - 1])
+    circuit.update(failures=failures, httpStatus=status,
+                   blocked=400 <= status < 500 and status not in (408, 429),
+                   nextAllowedAt=max(circuit['nextAllowedAt'], now + delay))
+
 def emit(data):
     print(json.dumps(data,allow_nan=False,separators=(',',':')),flush=True)
 
@@ -545,7 +564,8 @@ def worker(directory,demo=False,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),s
         if not configured:code='configure'
         elif not home['enabled']:code='paused'
         elif circuit.get('blocked'):code='blocked'
-        elif time.time()<float(circuit.get('nextAllowedAt',0)):code=None
+        elif time.time()<float(circuit.get('nextAllowedAt',0)):
+            code = feed_failure_state(circuit) if circuit.get('failures') else None
         else:
             # Persist the budget across shell reloads and crashes before issuing the request.
             if time.monotonic()-last_fetch<INTERVAL:time.sleep(.5);continue
@@ -555,6 +575,7 @@ def worker(directory,demo=False,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),s
                 data=fetch(home,range_miles,parent)
                 candidate,counts=nearest(data,home,time.time(),range_miles,watch_tails,squawk_codes)
                 circuit.update(failures=0,blocked=False)
+                circuit.pop('httpStatus', None)
                 candidates = [candidate] if candidate else []
                 wide_retry_at = circuit.get('wideRetryAt')
                 wide_unavailable = bool(wide_queries and number(wide_retry_at) and time.time() < wide_retry_at)
@@ -586,15 +607,13 @@ def worker(directory,demo=False,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),s
                                 key=alert_priority, default=None)
                 emit(dict(state('ok' if candidate else 'empty',True),nearest=candidate,counts=counts,
                           wideAlertUnavailable=wide_unavailable))
+                last_state = 'requested'
             except (FeedError,ValueError) as error:
-                failures=min(3,int(circuit.get('failures',0))+1)
-                status=error.code if isinstance(error,FeedError) else -1
-                retry=error.retry_after if isinstance(error,FeedError) else 0
-                blocked=400<=status<500 or failures>=3
-                circuit.update(failures=failures,blocked=blocked,nextAllowedAt=max(circuit['nextAllowedAt'],time.time()+max(retry,20*2**(failures-1))))
-                emit(state('blocked' if blocked else 'offline',True,httpStatus=status))
+                record_feed_failure(circuit, error, time.time())
+                last_state = feed_failure_state(circuit)
+                emit(state(last_state, True, httpStatus=circuit['httpStatus']))
             write_local(directory/'circuit.json',circuit)
-            last_state='requested';time.sleep(.5);continue
+            time.sleep(.5);continue
         if code and code!=last_state:emit(state(code,configured));last_state=code
         time.sleep(.5)
     return 0

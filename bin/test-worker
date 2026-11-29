@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+PREVIEW="$(mktemp -d /tmp/nearest-aircraft-worker-test-XXXXXX)"
+mkdir "$PREVIEW/Aircraft" "$PREVIEW/home"
+cp "$ROOT/Service.qml" "$ROOT/UiSafe.js" "$PREVIEW/Aircraft/"
+cp "$ROOT/tests/worker_stub.py" "$PREVIEW/Aircraft/nearest.py"
+cp "$ROOT/tests/worker.qml" "$PREVIEW/shell.qml"
+
+if [ "$#" -eq 0 ]; then
+    set -- slow-exit healthy-run rapid-exits
+fi
+failed=0
+for scenario do
+    case "$scenario" in
+        slow-exit|healthy-run|rapid-exits) ;;
+        *) printf 'Unknown worker scenario: %s\n' "$scenario" >&2; exit 2 ;;
+    esac
+    mkdir "$PREVIEW/$scenario"
+    log="$PREVIEW/$scenario.log"
+    if HOME="$PREVIEW/home" XDG_STATE_HOME="$PREVIEW/home" \
+        NEAREST_TEST_WORKER_STATE="$PREVIEW/$scenario" \
+        timeout 50s qs --path "$PREVIEW/shell.qml" > "$log" 2>&1 \
+        && grep -q "WORKER REGRESSION PASS: $scenario" "$log"; then
+        printf 'Worker lifecycle passed: %s\n' "$scenario"
+    else
+        cat "$log"
+        printf 'Worker lifecycle failed: %s\n' "$scenario" >&2
+        failed=1
+    fi
+done
+printf 'Private temporary evidence: %s\n' "$PREVIEW"
+exit "$failed"
