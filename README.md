@@ -1,6 +1,10 @@
 # Nearest Aircraft
 
-![Nearest Aircraft · Global flight tracking and US LiveATC suggestions](preview-beta.png)
+[![Nearest Aircraft · Follow flights worldwide with US LiveATC suggestions](media/v0.3.0-beta.1/Nearest-Aircraft-thumbnail.png)](media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
+
+**[Watch the 28-second demo](media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)** · [Download the 1080p MP4](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/releases/download/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
+
+See how to follow a flight, open ADS-B Exchange and find a US LiveATC player or airport directory.
 
 **v0.3.0-beta.1** · [Start here for beta installation and testing](TESTING.md) · [Changes](release-notes.md)
 
