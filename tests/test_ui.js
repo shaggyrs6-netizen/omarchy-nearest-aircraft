@@ -13,6 +13,12 @@ assert(!ui.validLink('https://globe.adsbexchange.com/?icao=abc123&other=bad','ad
 const sample={state:'ok',generatedAt:100,nearest:{positionTime:100}};
 assert(ui.current(sample,110));assert(!ui.current(sample,121));
 assert(!ui.current({...sample,state:'paused'},101));
+assert.equal(ui.countdown(161,100), '01:01');
+assert.equal(ui.countdown(160.2,100), '01:01');
+assert.equal(ui.countdown(3701,100), '1:00:01');
+assert.equal(ui.countdown(100,100), '');
+assert.equal(ui.countdown(NaN,100), '');
+assert.equal(ui.countdown('800',100), '');
 for(const file of ['PlainText.qml','BarWidget.qml','AircraftCard.qml']) {
   const s=fs.readFileSync(__dirname+'/../'+file,'utf8');
   if(file==='PlainText.qml')assert(s.includes('textFormat: Text.PlainText'));

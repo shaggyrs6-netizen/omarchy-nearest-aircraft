@@ -88,7 +88,17 @@ ColumnLayout {
     PlainText {
         Layout.fillWidth:true
         visible: !root.settingsMode && !root.fresh
-        text: strings.t("state." + (!svc ? "loading" : svc.waitingForFlight ? "waitingForFlight" : svc.data.state === "ok" ? "stale" : svc.data.state),strings.t("state.error"))
+        text: strings.t("state." + (!svc ? "loading" : svc.following && svc.data.followUnavailable ? "followUnavailable" : svc.waitingForFlight ? "waitingForFlight" : svc.data.state === "ok" ? "stale" : svc.data.state),strings.t("state.error"))
+    }
+    PlainText {
+        objectName: "retryCountdown"
+        Layout.fillWidth: true
+        visible: !root.settingsMode && svc && svc.retryScope !== ""
+        text: !svc || !svc.retryScope ? "" : svc.retryClock
+            ? strings.t("retry." + svc.retryScope).arg(svc.retryClock)
+            : strings.t("retry.due")
+        color: Commons.Color.accent
+        font.bold: true
     }
     ColumnLayout {
         visible: !root.settingsMode && root.fresh
@@ -198,6 +208,12 @@ ColumnLayout {
         text: strings.t("links.liveatc.kbna")
         focusable: true
         onClicked: if (root.fresh && root.directoryUrl) Qt.openUrlExternally(root.directoryUrl)
+    }
+    PlainText {
+        visible: !root.settingsMode && root.fresh && svc && (svc.coolingAlert || svc.data.nearbyUnavailable === true)
+        Layout.fillWidth:true
+        text: strings.t(svc && svc.coolingAlert ? "state.rateLimited" : "alerts.nearbyUnavailable")
+        font.pixelSize: Style.font.bodySmall
     }
     PlainText {
         visible:!root.settingsMode && svc && svc.data.wideAlertUnavailable === true

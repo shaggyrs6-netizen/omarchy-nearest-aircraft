@@ -33,14 +33,22 @@ Item {
     readonly property var extraArguments: stateDirectory ? ["--state-dir", stateDirectory] : []
     property var data: ({state:"loading", configured:false, nearest:null})
     property double now: Date.now() / 1000
+    readonly property string retryClock: Safe.countdown(data.retryAt, now)
+    readonly property string retryScope: ["feed","nearby","watchlist","squawk","follow"].includes(data.retryScope)
+        ? data.retryScope : ""
     property string followHex: ""
     property string followLabel: ""
     readonly property bool following: followHex !== ""
-    readonly property bool nearestFresh: Safe.current(data, now) && Safe.number(data.nearest.distanceMi) && (data.nearest.distanceMi <= rangeMiles
+    // A secondary 429 may arrive after a valid emergency. Keep it only while fresh.
+    readonly property bool coolingAlert: data.state === "rateLimited" && !!data.nearest
+        && activeSquawkCodes !== "" && squawkCodes.includes(data.nearest.emergencySquawk)
+    readonly property bool nearestFresh: Safe.current(coolingAlert
+        ? {state:"ok", nearest:data.nearest, generatedAt:data.generatedAt} : data, now) && Safe.number(data.nearest.distanceMi) && (data.nearest.distanceMi <= rangeMiles
         || (watchAnyRange && data.nearest.watched === true)
         || (squawkAnyRange && activeSquawkCodes !== "" && squawkCodes.includes(data.nearest.emergencySquawk)))
     readonly property bool emergencyOverride: following && nearestFresh && !!data.nearest.emergencySquawk && data.nearest.hex !== followHex
     readonly property var pinned: {
+        if (coolingAlert && nearestFresh && data.nearest.hex === followHex) return data.nearest
         var target = data.followed
         if (!following || !target || target.hex !== followHex || !Safe.number(target.distanceMi)) return null
         if (data.state !== "ok" && data.state !== "empty") return null
@@ -83,8 +91,22 @@ Item {
             if (value && value.schema === 1 && typeof value.state === "string") {
                 if (value.state === "error" && root.data.configured === true)
                     value.configured = true
+                if (value.partial === true) {
+                    // A pending lookup should not flash a lower priority contact
+                    // over a fresh alert or erase a still-fresh followed aircraft.
+                    var next = value.nearest
+                    if (root.pinned && !value.followed) value.followed = root.pinned
+                    if (root.nearestFresh && (!next || next.hex !== root.data.nearest.hex)) {
+                        var previous = root.data.nearest
+                        if ((previous.emergencySquawk && !(next && next.emergencySquawk))
+                            || (previous.watched && !(next && (next.watched || next.emergencySquawk)))) {
+                            value.nearest = previous
+                            value.state = "ok"
+                        }
+                    }
+                }
                 root.data = value
-                if (root.readerMature && value.configured === true && (value.state === "ok" || value.state === "empty"))
+                if (value.partial !== true && root.readerMature && value.configured === true && (value.state === "ok" || value.state === "empty"))
                     root.crashCount = 0
             }
         } catch (e) { root.data = {state:"error", configured:root.data.configured === true, nearest:null} }
@@ -220,7 +242,7 @@ Item {
         function openTracker(provider: string): bool { return root.visit(provider) }
         function status(): string {
             return JSON.stringify({state:root.data.state, configured:root.data.configured === true,
-                fresh:root.fresh, following:root.following, demo:root.demo, rangeMiles:root.rangeMiles, workerRunning:reader.running,
+                fresh:root.fresh, retryScope:root.retryScope, retryCountdown:root.retryClock, following:root.following, demo:root.demo, rangeMiles:root.rangeMiles, workerRunning:reader.running,
                 watchlistCount:root.watchTails ? root.watchTails.split(",").length : 0, defaultTracker:root.defaultTracker,
                 squawkEnabled:root.squawkEnabled, squawkCodes:root.squawkCodes,
                 watchAnyRange:root.watchAnyRange, squawkAnyRange:root.squawkAnyRange,

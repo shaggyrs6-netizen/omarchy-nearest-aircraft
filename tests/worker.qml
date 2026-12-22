@@ -24,6 +24,16 @@ ShellRoot {
                     compare(service.aircraft.distanceMi, 800)
                     compare(service.data.tail, "N123AB")
                     var original = service.data
+                    var interim = Object.assign({}, original, {partial:true, followed:null})
+                    service.apply(JSON.stringify(interim))
+                    compare(service.aircraft.hex, "abc123")
+                    service.data = Object.assign({}, original, {nearest:Object.assign({}, original.nearest, {hex:"cccccc", emergencySquawk:"7700"})})
+                    service.apply(JSON.stringify(interim))
+                    verify(service.emergencyOverride)
+                    compare(service.aircraft.hex, "cccccc")
+                    service.apply(JSON.stringify(original))
+                    verify(!service.emergencyOverride)
+                    compare(service.aircraft.hex, "abc123")
                     service.data = Object.assign({}, original, {followed:null})
                     verify(service.waitingForFlight && !service.fresh)
                     service.data = Object.assign({}, original, {followed:Object.assign({}, original.followed, {hex:"cccccc"})})
@@ -31,6 +41,15 @@ ShellRoot {
                     service.data = Object.assign({}, original, {nearest:Object.assign({}, original.nearest, {emergencySquawk:"7700"})})
                     verify(service.emergencyOverride)
                     compare(service.aircraft.hex, "bbbbbb")
+                    var emergency = Object.assign({}, original.nearest, {hex:"abc123", emergencySquawk:"7700"})
+                    service.data = Object.assign({}, original, {state:"rateLimited", nearest:emergency, followed:emergency})
+                    verify(service.fresh && !service.emergencyOverride)
+                    compare(service.aircraft.emergencySquawk, "7700")
+                    service.data = Object.assign({}, original, {state:"rateLimited", nearest:Object.assign({}, emergency, {hex:"bbbbbb"}), followed:null})
+                    verify(service.fresh && service.emergencyOverride)
+                    service.now += 21
+                    verify(!service.fresh)
+                    service.now -= 21
                     service.data = original
                     compare(service.aircraft.hex, "abc123")
                     service.toggleFollow()

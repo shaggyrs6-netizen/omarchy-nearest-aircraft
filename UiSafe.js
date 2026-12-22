@@ -7,6 +7,13 @@ function plain(value, limit) {
     return String(value).replace(/[<>&\x00-\x1f\x7f]/g, "").slice(0, limit || 256)
 }
 function number(value) { return typeof value === "number" && isFinite(value) }
+function countdown(deadline, now) {
+    if (!number(deadline) || !number(now) || deadline <= now) return ""
+    var seconds = Math.ceil(deadline - now)
+    var hours = Math.floor(seconds / 3600)
+    function two(n) { return (n < 10 ? "0" : "") + n }
+    return (hours ? hours + ":" : "") + two(Math.floor(seconds / 60) % 60) + ":" + two(seconds % 60)
+}
 function current(data, now) {
     var a = data ? data.nearest : null
     return !!(data && data.state === "ok" && a && number(a.positionTime) && number(data.generatedAt)

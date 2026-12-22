@@ -425,11 +425,22 @@ class FeedDiagnosticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             n.log_slow_feed_success(directory, scope, metrics)
-            n.log_slow_feed_success(directory, scope, {"totalMs": n.PREVIOUS_TIMEOUT_MS[scope]})
+            n.log_slow_feed_success(directory, scope, {"totalMs": n.SLOW_REQUEST_MS[scope]})
             record, = n.read_local(directory / "feed-diagnostics.json")
             self.assertEqual(record["scope"], scope)
             self.assertEqual(record["outcome"], "slow_success")
-            self.assertGreater(record["firstByteMs"], n.PREVIOUS_TIMEOUT_MS[scope])
+            self.assertGreater(record["firstByteMs"], n.SLOW_REQUEST_MS[scope])
+
+    def test_recovery_curl_phase_uses_exit_code_before_timings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for code, expected in [(6,'dns'), (7,'tcp'), (35,'tls'), (60,'tls'), (28,'tcp')]:
+                error = n.FeedError(0)
+                error.diagnostics = dict(curlExit=code, dnsMs=1, tcpMs=0, tlsMs=0,
+                                         readyMs=0, firstByteMs=5000)
+                n.log_feed_failure(Path(directory), 'nearby', error)
+                log = n.read_local(Path(directory)/'feed-diagnostics.json')
+                self.assertEqual(log[-1]['phase'], expected)
+                self.assertEqual(log[-1]['curlExit'], code)
 
     def test_diagnostics_keep_only_recent_failures(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -449,6 +460,253 @@ class FeedRecoveryTests(unittest.TestCase):
         self.directory = Path(temp.name)
         self.now = NOW
         n.control(self.directory, dict(action="home", **HOME))
+
+    def test_recovery_real_worker_streams_while_watchlist_waits(self):
+        # Exercise the actual line protocol and child supervisor with a local
+        # stand-in for curl. Only release the second response after reading the first.
+        curl = self.directory/'curl'
+        curl.write_text(f"#!{sys.executable}\n" + r"""
+import json,sys,time
+from pathlib import Path
+request=sys.stdin.read()
+watch='/registration/' in request
+if watch:
+    ready=Path(__file__).with_name('ready')
+    ready.touch()
+    for _ in range(200):
+        if ready.with_name('release').exists():
+            break
+        time.sleep(.02)
+    else:
+        sys.exit(28)
+row=dict(hex='aaaaaa' if watch else 'bbbbbb', r='N123AB' if watch else 'N999ZZ',
+         lat=36.21,lon=-86.52,alt_baro=4200,seen_pos=0)
+print('HTTP/2 200\r\n\r\n'+json.dumps({'now':time.time()*1000,'ac':[row]}))
+""")
+        curl.chmod(0o700)
+        args = [sys.executable,'-B',str(ROOT/'nearest.py'),'worker','--state-dir',
+                str(self.directory),'--watch-stdin','--watch-any-range']
+        with subprocess.Popen(args, env=dict(os.environ, PATH=str(self.directory)),
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+            try:
+                worker.stdin.write(b'N123AB\n')
+                worker.stdin.close()
+                for _ in range(250):
+                    if (self.directory/'ready').exists():
+                        break
+                    time.sleep(.02)
+                self.assertTrue((self.directory/'ready').exists())
+                self.assertTrue(select.select([worker.stdout],[],[],1)[0])
+                first = json.loads(worker.stdout.readline())
+                self.assertTrue(first['partial'])
+                self.assertEqual(first['nearest']['hex'],'bbbbbb')
+                (self.directory/'release').touch()
+                self.assertTrue(select.select([worker.stdout],[],[],3)[0])
+                final = json.loads(worker.stdout.readline())
+                self.assertNotIn('partial',final)
+                self.assertEqual(final['nearest']['hex'],'aaaaaa')
+            finally:
+                worker.terminate()
+                worker.wait(timeout=4)
+
+    def test_recovery_does_not_offer_retry_for_provider_block(self):
+        self.run_worker([n.FeedError(403)],1)
+        self.assertNotIn('retryAt', self.snapshots[0])
+
+    def test_recovery_invalid_state_repaired_on_resume(self):
+        path = self.directory/'circuit.json'
+        n.write_local(path,dict(nextAllowedAt=None, blocked=True, failures='bad', httpStatus=429))
+        n.control(self.directory,dict(action='resume'))
+        self.assertNotIn('nextAllowedAt', n.read_local(path))
+        self.assertEqual(self.run_worker([None],1)[1],['empty'])
+
+    def test_recovery_publishes_before_dependent_lookups_finish(self):
+        seen = []
+        def slow_fetch(url, *args, **kwargs):
+            seen.append(self.progress[-1]['nearest']['hex'] if self.progress else None)
+            self.now += 2
+            if '/registration/' in url:
+                return dict(now=self.now*1000, ac=[row(hex='eeeeee', r='N456ZZ',lat=35)])
+            return dict(now=self.now*1000, ac=[row(hex='aaaaaa',squawk='7700')])
+        self.run_worker([feed(row())],1,wide_fetch=slow_fetch,watch_tails={'N456ZZ'},
+                        watch_any=True,squawk_any=True,squawk_codes=('7700',))
+        self.assertEqual(seen, ['abc123','eeeeee'])
+        self.assertEqual(self.progress[0]['generatedAt'],NOW)
+        self.assertEqual(self.snapshots[0]['nearest']['emergencySquawk'],'7700')
+
+    def test_recovery_rejects_bad_saved_values_but_preserves_rate_limit(self):
+        path = self.directory/'circuit.json'
+        for bad in [None, 'bad', False, [], {}, -5, 10**400, 10**15]:
+            n.write_local(path,dict(nextAllowedAt=bad,failures='3',blocked='false',nearbyRetryAt=bad))
+            start = self.now
+            requests, reports = self.run_worker([None],1)
+            self.assertEqual(reports,['empty'])
+            self.assertEqual(requests,[start])
+        path.write_text('{"nextAllowedAt":NaN,"failures":Infinity}')
+        self.assertEqual(self.run_worker([None],1)[1], ['empty'])
+        n.write_local(path, dict(httpStatus=429,nextAllowedAt=self.now+61,failures=[]))
+        self.run_worker([],1)
+        self.assertEqual(self.snapshots[0]['retryAt'],self.snapshots[0]['generatedAt']+61)
+        self.assertEqual(self.snapshots[0]['state'],'rateLimited')
+
+    def test_recovery_countdown_survives_resume_and_expires(self):
+        self.run_worker([n.FeedError(503,120)],1)
+        self.assertEqual(self.snapshots[0]['retryAt'],NOW+120)
+        self.now += 35
+        with patch.object(n.time, 'time', return_value=self.now):
+            n.control(self.directory, {'action':'resume'})
+        calls, statuses = self.run_worker([None],2)
+        self.assertEqual(statuses,['loading','empty'])
+        self.assertEqual(calls,[NOW+120])
+        self.assertEqual(self.snapshots[0]['retryAt'],NOW+120)
+        self.assertNotIn('retryAt',self.snapshots[-1])
+
+    def test_recovery_secondary_retry_has_scope_and_expiry(self):
+        self.run_worker([feed(row())],1,follow_hex='bbbbbb',wide_fetch=n.FeedError(0))
+        report = self.snapshots[0]
+        self.assertEqual(report['retryScope'],'follow')
+        self.assertEqual(report['retryAt'],report['generatedAt']+30)
+        self.assertEqual(report['nearest']['hex'],'abc123')
+        self.assertTrue(report['followUnavailable'])
+
+    def test_recovery_does_not_publish_after_pause(self):
+        def watch(*args, **kwargs):
+            n.control(self.directory, {'action':'pause'})
+            return dict(now=self.now*1000, ac=[row()])
+        self.run_worker([None],1,watch_tails={'N123AB'},watch_any=True,
+                        squawk_any=True,wide_fetch=watch)
+        self.assertEqual(self.progress,[])
+        self.assertEqual(self.snapshots[0]['state'],'paused')
+        self.assertNotIn('retryAt', self.snapshots[0])
+
+    def test_merge_follow_recovers_before_longer_nearby_retry(self):
+        calls = []
+        def lookup(*args, **kwargs):
+            calls.append(self.now)
+            if len(calls) == 1:
+                raise n.FeedError(429, 30)
+            return dict(now=self.now*1000, ac=[row(lat=25.7)])
+        self.run_worker([n.FeedError(503, 120)], 2, wide_fetch=lookup, follow_hex='abc123')
+        self.assertGreaterEqual(calls[1]-calls[0], 30)
+        self.assertEqual(self.snapshots[0]['state'], 'rateLimited')
+        self.assertEqual(self.snapshots[1]['state'], 'empty')
+        self.assertEqual(self.snapshots[1]['followed']['hex'], 'abc123')
+
+    def test_merge_ignores_unrelated_rows_and_preserves_missing_fields(self):
+        def lookup(url, *args, **kwargs):
+            if url.endswith('/7700'):
+                return dict(now=self.now*1000, ac=[])
+            return dict(now=self.now*1000, ac=[row(hex='ff0011', r='N404', squawk='7700', lat=36.2),
+                                                row(r='', squawk='7600', alt_baro=6100)])
+        self.run_worker([feed(row())], 1, wide_fetch=lookup, squawk_codes=('7600','7700'),
+                        squawk_any=True, watch_tails={'N123AB'}, follow_hex='abc123')
+        selected = self.snapshots[0]['followed']
+        self.assertEqual(self.snapshots[0]['nearest']['hex'], 'abc123')
+        self.assertEqual(selected['tail'], 'N123AB')
+        self.assertTrue(selected['watched'])
+        self.assertEqual(selected['emergencySquawk'], '7600')
+        self.assertTrue(selected['fr24Url'].endswith('/n123ab'))
+        self.assertFalse(any(k.startswith('_') for k in selected))
+
+    def test_merge_alert_update_can_have_older_position(self):
+        def lookup(*args, **kwargs):
+            return dict(now=self.now*1000, ac=[row(seen_pos=6, squawk='7700', alt_baro=9000)])
+        self.run_worker([feed(row(squawk='1200', seen_pos=0))], 1, wide_fetch=lookup,
+                        squawk_any=True, squawk_codes=('7700',), follow_hex='abc123')
+        target = self.snapshots[0]['followed']
+        self.assertEqual(target['altitudeFt'], 5000)
+        self.assertEqual(target['emergencySquawk'], '7700')
+
+    def test_merge_new_explicit_code_clears_alert(self):
+        self.run_worker([feed(row(squawk='7700'))], 1, watch_tails={'N123AB'}, watch_any=True,
+                        wide_fetch=lambda *a, **kw: dict(now=self.now*1000, ac=[row(squawk='1200')]))
+        self.assertFalse(self.snapshots[0]['nearest']['emergencySquawk'])
+
+    def test_merge_nearby_rate_limit_prevents_other_requests(self):
+        self.run_worker([n.FeedError(429,120)], 1, follow_hex='abc123', squawk_any=True)
+        self.assertEqual(self.snapshots[0]['state'], 'rateLimited')
+
+    def test_merge_broken_squawk_lookup_does_not_block_other_codes(self):
+        calls = []
+        def lookup(url,*args,**kwargs):
+            code = url.split('/')[-1]
+            calls.append(code)
+            if code == '7500':
+                raise n.FeedError(503)
+            return dict(now=self.now*1000, ac=[row(squawk=code)] if code=='7700' else [])
+        self.run_worker([None,None], 2, wide_fetch=lookup, squawk_any=True)
+        self.assertEqual(calls, ['7500','7600','7700','7600','7700'])
+        self.assertTrue(all(r['nearest']['emergencySquawk']=='7700' for r in self.snapshots))
+
+    def test_merge_alerts_across_sources_and_follow(self):
+        def lookup(url, *args, **kwargs):
+            rows = [row(squawk='7700', alt_baro=7200)] if url.endswith('/7700') else []
+            return dict(now=self.now*1000, ac=rows)
+        self.run_worker([feed(row())], 1, wide_fetch=lookup, follow_hex='abc123',
+                        watch_tails={'N123AB'}, squawk_any=True)
+        report = self.snapshots[0]
+        self.assertEqual(report['nearest'], report['followed'])
+        self.assertEqual(report['followed']['emergencySquawk'], '7700')
+        self.assertTrue(report['nearest']['watched'])
+        self.assertEqual(report['nearest']['altitudeFt'], 7200)
+
+    def test_merge_registration_alone_can_report_any_range_emergency(self):
+        def lookup(url, *args, **kwargs):
+            rows = [row(lat=25.7, squawk='7700')] if '/registration/' in url else []
+            return dict(now=self.now*1000, ac=rows)
+        self.run_worker([None], 1, wide_fetch=lookup, watch_tails={'N123AB'},
+                        watch_any=True, squawk_any=True)
+        item = self.snapshots[0]['nearest']
+        self.assertEqual(item['emergencySquawk'], '7700')
+        self.assertTrue(item['watched'])
+
+    def test_merge_keeps_ranges_independent(self):
+        self.run_worker([None], 1, wide_fetch=lambda *a, **kw: feed(row(lat=25.7, squawk='7700')),
+                        watch_tails={'N123AB'}, watch_any=True)
+        self.assertEqual(self.snapshots[0]['nearest']['emergencySquawk'], '')
+
+    def test_merge_uses_fresh_watch_position_after_nearby_expires(self):
+        self.run_worker([feed(row(seen_pos=19))], 1, follow_hex='abc123',
+                        watch_tails={'N123AB'}, watch_any=True,
+                        wide_fetch=lambda *a, **kw: feed(row(seen_pos=0, alt_baro=6500)))
+        report = self.snapshots[0]
+        self.assertEqual(report['followed'], report['nearest'])
+        self.assertEqual(report['followed']['altitudeFt'], 6500)
+
+    def test_merge_selects_fresh_runner_up_after_emergency_expires(self):
+        self.run_worker([feed(row(squawk='7700', seen_pos=19), row(hex='cccccc'))],
+                        1, wide_fetch=lambda *a, **kw: feed(),
+                        watch_tails={'N0TEST'}, watch_any=True)
+        self.assertEqual(self.snapshots[0]['nearest']['hex'], 'cccccc')
+
+    def test_merge_preserves_emergency_during_secondary_rate_limit(self):
+        self.run_worker([feed(row(squawk='7700'))], 1, wide_fetch=n.FeedError(429, 120),
+                        watch_tails={'N0TEST'}, watch_any=True)
+        report = self.snapshots[0]
+        self.assertEqual(report['state'], 'rateLimited')
+        self.assertEqual(report['nearest']['emergencySquawk'], '7700')
+
+    def test_merge_watch_failure_does_not_suppress_follow_or_squawks(self):
+        calls = []
+        def lookup(url, *args, **kwargs):
+            calls.append(url.split('/')[-2])
+            if '/registration/' in url:
+                raise n.FeedError(400)
+            item = row(hex='cccccc', squawk='7700') if '/sqk/' in url else row(lat=25.7)
+            return dict(now=self.now*1000, ac=[item])
+        self.run_worker([None, None], 2, wide_fetch=lookup, watch_tails={'N0TEST'},
+                        watch_any=True, follow_hex='abc123', squawk_any=True, squawk_codes=('7700',))
+        self.assertEqual(calls, ['registration','sqk','hex','sqk','hex'])
+        for report in self.snapshots:
+            self.assertEqual(report['followed']['hex'], 'abc123')
+            self.assertEqual(report['nearest']['emergencySquawk'], '7700')
+            self.assertTrue(report['wideAlertUnavailable'])
+
+    def test_merge_nearby_outage_retries_follow_independently(self):
+        self.run_worker([n.FeedError(503), None], 3, follow_hex='abc123',
+                        wide_fetch=lambda *a, **kw: dict(now=self.now*1000, ac=[row(lat=25.7)]))
+        self.assertTrue(all(r.get('followed') for r in self.snapshots))
+        self.assertEqual([r['nearbyUnavailable'] for r in self.snapshots], [True, True, False])
 
     def test_follow_reuses_nearby_then_reacquires_by_address(self):
         calls = []
@@ -496,6 +754,7 @@ class FeedRecoveryTests(unittest.TestCase):
 
     def run_worker(self, responses, report_count, *, wide_fetch=None, on_sleep=None, **worker_options):
         self.snapshots = []
+        self.progress = []
         requests = []
         reports = []
         responses = iter(responses)
@@ -508,6 +767,9 @@ class FeedRecoveryTests(unittest.TestCase):
             return {"now": self.now * 1000, "ac": []} if result is None else result
 
         def emit(data):
+            if data.get('partial'):
+                self.progress.append(data)
+                return
             self.snapshots.append(data)
             reports.append(data["state"])
             if len(reports) == report_count:
@@ -611,6 +873,7 @@ class FeedRecoveryTests(unittest.TestCase):
         self.assertEqual((requests, reports), ([NOW], ["rateLimited"]))
         circuit = n.read_local(self.directory / "circuit.json")
         cooldown_end = wide_requests[0] + 600
+        self.assertEqual(self.snapshots[0]["retryAt"], cooldown_end)
         self.assertEqual(circuit["nextAllowedAt"], cooldown_end)
         self.assertEqual(circuit["httpStatus"], 429)
         self.assertEqual(circuit["failures"], 0)

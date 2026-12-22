@@ -29,8 +29,14 @@ BarWidget {
         ? strings.t("alerts.squawk").arg(aircraft.emergencySquawk) : aircraft.watched ? strings.t("alerts.watched") : ""
     readonly property color alertColor: aircraft && aircraft.emergencySquawk ? "#ff5252"
         : aircraft && aircraft.watched ? "#ff992e" : foreground
-    readonly property string stateKey: !svc ? "loading" : svc.waitingForFlight ? "waitingForFlight" : svc.data.state === "ok" && !fresh ? "stale" : String(svc.data.state || "loading")
-    readonly property string statusText: strings.t("bar." + stateKey, strings.t("bar.error"))
+    readonly property string stateKey: !svc ? "loading" : svc.following && !fresh && svc.data.followUnavailable ? "followUnavailable" : svc.waitingForFlight ? "waitingForFlight" : svc.data.state === "ok" && !fresh ? "stale" : String(svc.data.state || "loading")
+    readonly property string statusText: {
+        if (svc && svc.retryClock && !fresh && (svc.retryScope === "feed"
+                || (svc.retryScope === "nearby" && stateKey === "offline")
+                || (svc.retryScope === "follow" && stateKey === "followUnavailable")))
+            return strings.t("bar.retry." + stateKey, strings.t("bar.retry.loading")).arg(svc.retryClock)
+        return strings.t("bar." + stateKey, strings.t("bar.error"))
+    }
     readonly property string idText: aircraft ? Safe.plain(aircraft.watched ? aircraft.tail : aircraft.displayId,12) : ""
     readonly property string altitudeText: aircraft && Safe.number(aircraft.altitudeFt) ? I18n.formatNumber(Math.round(aircraft.altitudeFt),0) + " ft" : "? ft"
     readonly property string distanceText: aircraft ? I18n.formatNumber(aircraft.distanceMi,1) + " mi" : ""

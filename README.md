@@ -1,12 +1,14 @@
 # Nearest Aircraft
 
-[![Nearest Aircraft · Follow flights worldwide with US LiveATC suggestions](media/v0.3.0-beta.1/Nearest-Aircraft-thumbnail.png)](media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
+[![Nearest Aircraft beta 2 · Faster updates, smarter alerts and feed recovery](media/v0.3.0-beta.2/Nearest-Aircraft-thumbnail.png)](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/blob/main/media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
 
-**[Watch the 28-second demo](media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)** · [Download the 1080p MP4](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/releases/download/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
+**New in beta 2** · Nearby aircraft appear while other lookups finish. Alerts use the freshest available reports. Right-click during an outage to see which lookup will retry and when.
+
+**[Watch the 28-second Follow Flight demo](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/blob/main/media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)** · [Download the 1080p MP4](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/releases/download/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
 
 See how to follow a flight, open ADS-B Exchange and find a US LiveATC player or airport directory.
 
-**v0.3.0-beta.1** · [Start here for beta installation and testing](TESTING.md) · [Changes](release-notes.md)
+**v0.3.0-beta.2** · [Start here for beta installation and testing](TESTING.md) · [Changes](release-notes.md)
 
 Follow Flight works worldwide wherever ADSB.fi has coverage. The radio suggestions focus on US airspace.
 
@@ -20,11 +22,21 @@ A compact Omarchy bar widget showing the nearest **reported airborne aircraft** 
 - Red emergency squawk alerts, an orange tail-number watchlist and a selectable tracker that opens in your default browser.
 - Separate range controls for watched tails and emergency squawks, plus an aircraft-based U.S. LiveATC directory lookup.
 - Theme-aware compact readout, local home settings, pause/resume and demonstration mode.
-- Live aircraft data from [ADSB.fi](https://adsb.fi/), refreshed every ten seconds while configured and enabled.
+- Live aircraft data from [ADSB.fi](https://adsb.fi/), normally refreshed every ten seconds while configured and enabled. Slow requests and provider cooldowns can extend that interval.
 
 ## Screenshots
 
-Synthetic flights captured with the beta widget.
+These examples use synthetic flights and simulated outages in the real Omarchy widget.
+
+| Nearby result during a watchlist retry | Emergency on a followed aircraft |
+| --- | --- |
+| ![Watchlist retry](screenshots/v0.3.0-beta.2/nearby-first.png) | ![Followed aircraft squawking 7700](screenshots/v0.3.0-beta.2/follow-alert.png) |
+
+| Provider cooldown | Follow Flight during a nearby search outage |
+| --- | --- |
+| ![Rate limit countdown](screenshots/v0.3.0-beta.2/retry-countdown.png) | ![Nearby search retry](screenshots/v0.3.0-beta.2/follow-recovery.png) |
+
+### Worldwide tracking and US listening examples
 
 | Follow Flight near London | Miami approach and watchlist |
 | --- | --- |
@@ -88,7 +100,7 @@ Enter one or more registrations under **Watched tail numbers**, separated by com
 
 The **Default tracker** menu saves your choice between ADS-B Exchange, Flightradar24, AirNav Radar (RadarBox) and FlightAware. ADS-B Exchange is the default. Left-click an active aircraft in the bar to open your choice in the default browser. Right-click opens the aircraft details. The watchlist and tracker choice are saved in Omarchy's shell settings.
 
-## Follow Flight (local trial)
+## Follow Flight
 
 Right-click a fresh contact with a standard ICAO address and choose **Follow this aircraft**. The selection lasts until **Stop following** or a shell/service restart. Closing the popup leaves it active. An emergency alert temporarily takes priority and the popup identifies the retained selection. Other contacts do not replace a lost flight. **Awaiting position** means the selected aircraft has no fresh airborne report, including after landing.
 
@@ -129,7 +141,9 @@ ADSB.fi receives a search centre **rounded to 0.1 degrees** and an expanded radi
 
 Selecting **Any range** for the watchlist sends your saved registrations to ADSB.fi to look them up. **Selected range** checks those registrations locally. Any-range squawk requests send the selected emergency codes.
 
-One Python worker is shared across bar instances. A lock and persisted request budget prevent duplicate polling during reloads. Requests use fixed HTTPS sources, connection/overall timeouts and response-size limits. Temporary feed failures retry automatically with backoff from 20 seconds to 10 minutes. HTTP 429 also retries automatically and honours the provider's Retry-After if it asks for a longer wait. Other HTTP 4xx responses stop automatic polling, except 408 (request timeout). Manual retry preserves the provider cooldown.
+One Python worker is shared across bar instances. A lock and persisted request budget prevent duplicate polling during reloads. Requests use fixed HTTPS sources, connection/overall timeouts and response-size limits. Nearby failures retry automatically with backoff from 20 seconds to 10 minutes. A watchlist, individual squawk or flight lookup can retry independently after 30 seconds. HTTP 429 pauses all lookups. Longer provider retry delays are respected. Other nearby HTTP 4xx responses stop automatic polling, except 408 (request timeout). Resume and manual retry preserve valid provider cooldowns.
+
+The worker sends fresh nearby results to the bar before waiting for extra lookups. Later results can update the selection or raise an alert. Requests are still spaced and run one at a time. An aircraft being followed or a higher-priority alert can stay visible while checks finish, subject to the same 20-second position age limit.
 
 ## Aircraft identifiers and coverage
 
@@ -151,14 +165,14 @@ omarchy restart shell
 
 Omarchy keeps the aircraft service running during ordinary plugin reloads, so a reload can leave the previous service code active. The restart preserves your saved settings. **Do not use `omarchy refresh shell`** for this step because it resets shell configuration.
 
-If the bar shows **Feed unavailable** or **Feed rate limited**, it will try again automatically. For **Feed stopped**, resolve the provider restriction or earlier feed problem, then use **Retry feed** in the popup. Existing stops saved by an older version still require this one-time retry. Status without home coordinates:
+If the bar shows **Offline** or **Rate limited**, it will try again automatically. Right-click for the retry countdown and the affected lookup. The countdown shows the earliest permitted attempt. A request already in progress can delay it. An active aircraft stays visible during a partial outage, and a fresh emergency takes priority over the countdown. **Lookup unavailable** means the followed flight lookup failed. **Awaiting position** means there is no fresh airborne report. For **Feed stopped**, resolve the provider restriction or earlier feed problem, then use **Retry feed** in the popup. Existing stops saved by an older version still require this one-time retry. Status without home coordinates:
 
 ```sh
 omarchy-shell shaggyrs6.nearest-aircraft.service status
 ```
 
-The worker gives nearby requests up to 20 seconds and watchlist requests up to
-6 seconds. It keeps up to 48 recent failures or unusually slow successes in the private local file
+The worker gives nearby requests up to 20 seconds and watchlist or flight lookups up to
+6 seconds. Each squawk lookup has a 2-second timeout. It keeps up to 48 recent failures or unusually slow successes in the private local file
 `$XDG_STATE_HOME/nearest-aircraft/feed-diagnostics.json` (normally under
 `~/.local/state`). It records the request type, exit status and elapsed time
 at connection milestones when curl can report them. The file contains

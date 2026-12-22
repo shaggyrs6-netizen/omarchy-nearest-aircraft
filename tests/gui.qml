@@ -67,6 +67,24 @@ ShellRoot {
  var ad=findChild(widget,"openDefaultTracker");verify(ad!==null);verify(ad.visible);verify(ad.enabled)
  var radio=findChild(widget,"openLiveAtc");verify(radio!==null);verify(radio.visible);verify(radio.enabled)
  var card=findChild(widget,"aircraftCard");verify(card!==null)
+ var clock=findChild(widget,"retryCountdown")
+ verify(clock!==null)
+ verify(!clock.visible)
+ svc.data = {state:"rateLimited", configured:true, nearest:null, retryAt:svc.now+65, retryScope:"feed"}
+ verify(clock.visible)
+ verify(clock.text.includes("01:05"))
+ verify(widget.statusText.includes("01:05"))
+ svc.now+=5
+ verify(clock.text.includes("01:00"))
+ svc.now+=60
+ verify(!clock.text.includes("00:00"))
+ verify(!widget.statusText.includes("01:00"))
+ svc.now-=65
+ svc.data = Object.assign({},initialReport,{retryScope:"watchlist",retryAt:svc.now+30})
+ verify(clock.visible && clock.text.includes("Watchlist") && clock.text.includes("00:30"))
+ verify(svc.fresh)
+ svc.data = initialReport
+ verify(!clock.visible)
  var atc=findChild(widget,"atcFrequency");verify(atc!==null);verify(atc.visible)
  verify(atc.text.includes("Smyrna High"))
  verify(atc.text.startsWith("Estimated frequency · 118.875 MHz · "))

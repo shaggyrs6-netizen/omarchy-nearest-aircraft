@@ -1,3 +1,24 @@
+# Nearest Aircraft v0.3.0-beta.2 · 22 December 2026
+
+**See nearby aircraft sooner.** The bar shows fresh results while it checks your watchlist, selected squawk codes and followed aircraft. Requests still run one at a time. This update shortens the wait to see available results without increasing the polling rate.
+
+- **Alerts and Follow Flight** — Reports for the same aircraft are combined. A newer emergency code can appear alongside the freshest position. A stale report no longer hides the next eligible aircraft.
+- **Partial outages** — A slow or failed watchlist lookup need not interrupt Follow Flight. Individual lookups retry separately. A provider rate limit still pauses all requests.
+- **Retry countdown** — Right-click to see which lookup is waiting and when it can retry. When no fresh aircraft is visible, the bar can show the countdown too. A fresh emergency keeps priority until the normal 20-second age limit.
+- **Recovery and diagnostics** — Invalid saved retry fields are ignored independently. Valid cooldowns survive a restart. Diagnostic logs use curl error codes and connection timings to distinguish DNS, connection and response failures.
+
+Follow Flight works worldwide where ADSB.fi has coverage. LiveATC suggestions remain US-focused. Frequencies are estimates and receiver coverage varies.
+
+## Updating
+
+After installing the beta, run `omarchy restart shell` to load the new service. Saved settings persist. The restart ends the temporary Follow Flight selection.
+
+## Feedback wanted
+
+If a lookup fails, tell us which one, what the countdown showed and whether fresh reports returned automatically. Please omit private locations, registrations and raw logs.
+
+---
+
 # Nearest Aircraft v0.3.0-beta.1 · 14 December 2026
 
 **Follow a flight worldwide wherever ADSB.fi has fresh coverage.** Right-click an aircraft with a standard ICAO address and choose **Follow this aircraft**. The bar stays with it beyond your usual radius. Choose **Stop following** to return to the nearest aircraft.
