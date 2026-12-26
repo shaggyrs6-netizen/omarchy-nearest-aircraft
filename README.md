@@ -1,12 +1,12 @@
 # Nearest Aircraft
 
-[![Nearest Aircraft beta 3 · Flight following and US radio suggestions](media/v0.3.0-beta.3/Nearest-Aircraft-thumbnail.png)](TESTING.md)
+[![Nearest Aircraft beta 3 · Flight following and US radio suggestions](media/v0.3.0-beta.3/Nearest-Aircraft-thumbnail.png)](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/blob/main/media/v0.3.0-beta.3/Nearest-Aircraft-beta-3.mp4)
 
 **New in beta 3** · Follow a flight through coverage gaps, see its phase, get optional desktop alerts and check a possible next US radio facility. A likely landing returns the bar to nearby traffic.
 
-**[Watch the 28-second Follow Flight demo](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/blob/main/media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)** · [Download the 1080p MP4](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/releases/download/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
+**[Watch the 33-second Beta 3 demo](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/blob/main/media/v0.3.0-beta.3/Nearest-Aircraft-beta-3.mp4)** · [Download the 1080p MP4](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/releases/download/v0.3.0-beta.3/Nearest-Aircraft-beta-3.mp4)
 
-See how to follow a flight, open ADS-B Exchange and find a US LiveATC player or airport directory.
+Follow a simulated flight into Miami, explore desktop alerts and see a possible US radio handoff and landing summary. Includes narration and captions.
 
 **v0.3.0-beta.3** · [Start here for beta installation and testing](TESTING.md) · [Animated preview](media/v0.3.0-beta.3/preview.gif) · [Changes](release-notes.md)
 
