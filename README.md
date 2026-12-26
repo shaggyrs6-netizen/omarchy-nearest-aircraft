@@ -1,14 +1,14 @@
 # Nearest Aircraft
 
-[![Nearest Aircraft beta 2 · Faster updates, smarter alerts and feed recovery](media/v0.3.0-beta.2/Nearest-Aircraft-thumbnail.png)](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/blob/main/media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
+[![Nearest Aircraft beta 3 · Flight following and US radio suggestions](media/v0.3.0-beta.3/Nearest-Aircraft-thumbnail.png)](TESTING.md)
 
-**New in beta 2** · Nearby aircraft appear while other lookups finish. Alerts use the freshest available reports. Right-click during an outage to see which lookup will retry and when.
+**New in beta 3** · Follow a flight through coverage gaps, see its phase, get optional desktop alerts and check a possible next US radio facility. A likely landing returns the bar to nearby traffic.
 
 **[Watch the 28-second Follow Flight demo](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/blob/main/media/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)** · [Download the 1080p MP4](https://github.com/shaggyrs6-netizen/omarchy-nearest-aircraft/releases/download/v0.3.0-beta.1/Nearest-Aircraft-v0.3.0-beta.1.mp4)
 
 See how to follow a flight, open ADS-B Exchange and find a US LiveATC player or airport directory.
 
-**v0.3.0-beta.2** · [Start here for beta installation and testing](TESTING.md) · [Changes](release-notes.md)
+**v0.3.0-beta.3** · [Start here for beta installation and testing](TESTING.md) · [Animated preview](media/v0.3.0-beta.3/preview.gif) · [Changes](release-notes.md)
 
 Follow Flight works worldwide wherever ADSB.fi has coverage. The radio suggestions focus on US airspace.
 
@@ -27,6 +27,12 @@ A compact Omarchy bar widget showing the nearest **reported airborne aircraft** 
 ## Screenshots
 
 These examples use synthetic flights and simulated outages in the real Omarchy widget.
+
+| Miami approach and possible next frequency | Desktop alerts and flight options |
+|---|---|
+| ![Approach](screenshots/v0.3.0-beta.3/approach.png) | ![Alert switches](screenshots/v0.3.0-beta.3/options.png) |
+
+[Bar](screenshots/v0.3.0-beta.3/trend.png) · [Contact restored](screenshots/v0.3.0-beta.3/recovered.png) · [Ground check](screenshots/v0.3.0-beta.3/landing.png) · [Flight summary](screenshots/v0.3.0-beta.3/summary.png) · [Memphis coverage gap](screenshots/v0.3.0-beta.3/memphis.png)
 
 | Nearby result during a watchlist retry | Emergency on a followed aircraft |
 | --- | --- |
@@ -102,11 +108,27 @@ The **Default tracker** menu saves your choice between ADS-B Exchange, Flightrad
 
 ## Follow Flight
 
-Right-click a fresh contact with a standard ICAO address and choose **Follow this aircraft**. The selection lasts until **Stop following** or a shell/service restart. Closing the popup leaves it active. An emergency alert temporarily takes priority and the popup identifies the retained selection. Other contacts do not replace a lost flight. **Awaiting position** means the selected aircraft has no fresh airborne report, including after landing.
+Right-click a fresh contact with a standard ICAO address and choose **Follow this aircraft**. Closing the popup leaves the selection active. An emergency alert temporarily takes priority and the popup identifies the retained selection. **Stop following**, switching to demo mode or restarting the shell/service clears the selection.
+
+- **Awaiting position** keeps the selected address through a coverage gap. The popup shows the time since last contact when available. A newer position for that address restores contact automatically, even outside the search radius. A matching callsign or tail alone cannot take over the selection.
+- **Possible landing** means the feed reported a fresh ground position. Three distinct ground positions spanning at least 20 seconds, with no gap over 35 seconds between fixes, end Follow Flight. The bar resumes normal selection. The popup keeps the last flight summary in memory until dismissed, replaced, demo mode or shell restart. Peak altitude and duration cover the time followed. A nearby airport is an estimate based on a distinct US airport within 4 km of the last ground fix. A fresh airborne report cancels a pending landing.
+- If ground coverage disappears, the worker keeps looking by default. An optional timeout ends the selection after 15 minutes of successful checks without a position. Failed requests and long gaps do not count towards the timeout. A low altitude, timeout or missing signal alone cannot confirm a landing.
+
+The worker keeps up to 30 airborne positions from the last five minutes in memory for the followed aircraft. This history disappears when following ends or the worker restarts. It is never saved to disk or sent to LiveATC. The summary stores only a few figures and the aircraft address in memory. Opening its tracker link sends that address to ADS-B Exchange.
+
+## Flight options and alerts
+
+Middle-click and scroll to **Flight options and desktop alerts**. The bar shows climb or descent arrows by default. The rotating symbol shows ground track when available. The popup distinguishes true heading from ground track. Missing speed, track and vertical rate can be estimated from recent positions. Flight phases and type silhouettes are approximate.
+
+Watched takeoff, range entry, emergency and landing alerts start enabled. Contact restored, frequency changes and automatic timeout start disabled. Each option has a separate switch. Desktop alerts use the local notify-send utility and may display aircraft identifiers. The plugin requests transient alerts. Desktop notification policies may affect visibility and retention.
+
+Takeoff requires an observed ground-to-air transition. Range entry can be inferred from first detection inside the radius after initial polling. Reception gaps can affect these estimates. Duplicate alerts are suppressed for five minutes. At most 64 alert reports are considered per completed poll, prioritising emergency codes. Frequency changes require two matching updates. No alert is guaranteed.
 
 Following uses the aircraft address, so a change of address cannot be followed automatically. When existing reports lack a fresh position, the worker can send that address to ADSB.fi for an additional lookup outside your search radius. Pause stops requests. The selection stays in memory and does not change the saved watchlist or alert ranges.
 
 ## Listen on LiveATC
+
+While following, the worker compares recent movement with the current track. On a steady course it projects up to three minutes ahead in 30-second steps. Two successive matches can produce a **Possible next** suggestion. Turns, missing data and unclear matches may suppress it. Moderate confidence means an estimated frequency and a consistent track. Limited confidence means less supporting evidence. These are informal estimates for hobby use only. The plugin cannot observe radio tuning, verify handoffs or retune an open player.
 
 Right-click the widget for a LiveATC shortcut when it can match the displayed aircraft to a U.S. airport or Center. Your saved location is used to measure distance and apply your search radius. The displayed aircraft's position, altitude and flight path determine the ATC suggestion, including for distant Any-range alerts.
 

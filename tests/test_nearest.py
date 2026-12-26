@@ -25,6 +25,139 @@ def row(**changes):
 
 def feed(*rows):return {'now':NOW*1000,'ac':list(rows)}
 
+class FlightTrackTests(unittest.TestCase):
+    def setUp(self):
+        self.track = n.FlightTrack()
+
+    def poll(self, offset, *rows, partial=False):
+        now = NOW + offset
+        reports = n.PollReports(HOME, 20, (), (), False, False, 'abc123', self.track)
+        reports.add(dict(now=now*1000, ac=list(rows)), now, 'nearby')
+        with patch.object(n.time, 'time', return_value=now):
+            return n.selection_report(reports, {}, {}, partial=partial)
+
+    def test_ground_must_be_fresh_distinct_and_sustained(self):
+        ground = row(alt_baro='ground')
+        self.poll(0, row())
+        self.poll(10, ground, partial=True)
+        self.assertEqual(self.track.ground_count, 0)
+        self.assertEqual(self.poll(10, ground, ground)['flightState'], 'possibleLanding')
+        self.poll(20, dict(ground, seen_pos=11))
+        self.assertEqual(self.track.ground_count, 1)
+        self.poll(21, ground)
+        self.assertEqual(self.poll(25, ground)['flightState'], 'possibleLanding')
+        self.assertEqual(self.poll(31, ground)['flightState'], 'landed')
+
+    def test_ground_interruptions_and_go_around(self):
+        ground = row(on_ground=True, alt_baro=None)
+        self.poll(0, ground)
+        self.poll(10, ground)
+        self.assertEqual(self.poll(20, row(alt_baro=300))['flightState'], 'reacquired')
+        self.poll(30, ground)
+        self.poll(40, ground)
+        self.assertEqual(self.poll(50)['flightState'], 'searching')
+        self.assertEqual(self.poll(60, ground)['flightState'], 'possibleLanding')
+        self.poll(70, ground)
+        self.assertEqual(self.poll(120, ground)['flightState'], 'possibleLanding')
+
+    def test_ground_noise_and_old_fixes_cannot_replace_contact(self):
+        self.poll(0, row())
+        for invalid in [dict(category='C1'), dict(seen_pos=21), dict(on_ground=False),
+                        dict(hex='aaaaaa'), dict(lat=None)]:
+            self.assertEqual(self.poll(5, row(alt_baro='ground', **invalid))['flightState'], 'searching')
+        self.assertIsNone(self.poll(10, row(seen_pos=11))['followed'])
+        self.assertIsNone(self.poll(11, row(seen_pos=15))['followed'])
+        self.assertEqual(self.poll(12, row(lat=25.7))['flightState'], 'reacquired')
+        result = self.poll(20, row(seen_pos=10), row(alt_baro='ground'))
+        self.assertIsNone(result['nearest'])
+        self.assertIsNone(result['followed'])
+
+    def test_history_bounded_private_and_deduplicated(self):
+        for index in range(40):
+            result = self.poll(index, row(lat=25.7, track=270, baro_rate=-500))
+        self.assertIsNone(result['nearest'])
+        self.assertEqual(result['followed']['hex'], 'abc123')
+        self.assertNotIn('25.7', json.dumps(result))
+        self.assertNotIn('history', result)
+        self.poll(40, row(seen_pos=2))
+        self.assertEqual(len(self.track.history), 30)
+        self.assertEqual(self.track.history[0].time, NOW+9)
+        self.assertEqual(self.track.history[-1].vertical_rate, -500)
+        self.track.prune(NOW+339)
+        self.assertFalse(self.track.history)
+
+
+class MotionTests(unittest.TestCase):
+    def test_miami_trend_fills_missing_motion_and_predicts_tower(self):
+        track = n.FlightTrack()
+        for step in (2,1,0):
+            stamp = NOW - 10*step
+            reports = n.PollReports(HOME,20,(),(),False,False,'abc123',track)
+            sample = row(lat=25.70-.005*step,lon=-80.16+.0068*step,
+                         alt_baro=4000+183*step,seen_pos=0)
+            reports.add(dict(now=stamp*1000, ac=[sample]), stamp, 'follow')
+            _, arrival = reports.select(stamp)
+            if step:
+                self.assertIsNone(arrival.get('nextRadio'))
+            track.observe(stamp,reports.selected,0)
+        self.assertEqual(arrival['phase'],'approach')
+        self.assertEqual(arrival['confidence'],'moderate')
+        self.assertEqual(arrival['radioMHz'],'120.500')
+        self.assertEqual(arrival['nextRadio'],dict(code='KMIA',hint='airportTower',mhz='123.900'))
+        self.assertIsNone(arrival['headingDeg'])
+        self.assertAlmostEqual(arrival['trackDeg'],309,delta=2)
+        self.assertAlmostEqual(arrival['speedKt'],170,delta=5)
+        self.assertNotIn('_radio',arrival)
+        track.history[-2] = track.history[-2]._replace(heading=110)
+        self.assertIsNone(reports.select(stamp)[1].get('nextRadio'))
+
+    def test_phases_and_invalid_motion(self):
+        for rate,alt,phase in [(400,4500,'climb'),(-500,28000,'descent'),(0,29000,'cruise'),
+                               (100,3000,'level'),(None,3000,'unknown')]:
+            result,_ = n.nearest(feed(row(alt_baro=alt,baro_rate=rate,track=310,true_heading=300)),HOME,NOW)
+            self.assertEqual(result['phase'],phase)
+            self.assertEqual(result['headingDeg'],300)
+        result,_ = n.nearest(feed(row(track=999,baro_rate=10**400,true_heading='bad',gs=-1)),HOME,NOW)
+        for field in ('speedKt','trackDeg','headingDeg','verticalFpm','nextRadio'):
+            self.assertIsNone(result.get(field))
+
+    def test_watchlist_ground_requires_requested_tail_and_exact_address(self):
+        track = n.FlightTrack()
+        for step in range(3):
+            stamp=NOW+step*10
+            reports=n.PollReports(HOME,20,('N123AB',),(),True,False,'abc123',track)
+            ground=row(alt_baro='ground',lat=25.79536,lon=-80.29012)
+            def add(r):
+                reports.add(dict(now=stamp*1000,ac=[r]),stamp,'watchlist',tails=('N123AB',))
+            add(dict(ground,r='N777XX'))
+            add(dict(ground,hex='abc456'))
+            self.assertFalse(reports.has_position(stamp))
+            add(ground)
+            self.assertTrue(reports.has_position(stamp))
+            with patch.object(n.time,'time',return_value=stamp):
+                result=n.selection_report(reports,{}, {})
+            self.assertEqual(result['contacts'][0][2],'ground')
+        self.assertEqual(result['flightState'],'landed')
+        self.assertEqual(result['airportNear'],'KMIA')
+        self.assertNotIn('25.79536',json.dumps(result))
+        self.assertFalse(n.landing_airport(0,0))
+
+    def test_alert_batch_bounded_and_prioritised(self):
+        reports=n.PollReports(HOME,20,('N123AB',),('7700',),False,False,'')
+        reports.add(feed(*[row(hex=f'{i:06x}') for i in range(100)],row(squawk='7700')),NOW,'nearby')
+        with patch.object(n.time,'time',return_value=NOW):
+            result=n.selection_report(reports,{}, {})
+        self.assertEqual(len(result['contacts']),64)
+        self.assertEqual(result['contacts'][0][3],'7700')
+        self.assertLess(len(json.dumps(result)),16384)
+
+    def test_projection_rejects_unstable_or_incomplete_motion(self):
+        for rate,speed in [(None,200),(0,None),(5000,180),(-100,900)]:
+            self.assertIsNone(n.projected_radio(25.70,-80.16,3000,310,rate,speed,('airport','KMIA','')))
+        with patch.object(n,'atc_lookup',side_effect=[('center','ZMA',''),('center','ZTL','')]*3):
+            self.assertIsNone(n.projected_radio(25.70,-80.16,30000,310,0,400,('center','ZMA','')))
+
+
 class FlightTests(unittest.TestCase):
     def test_terminal_estimates(self):
         for code, frequency, position in [
@@ -684,6 +817,7 @@ print('HTTP/2 200\r\n\r\n'+json.dumps({'now':time.time()*1000,'ac':[row]}))
                         watch_tails={'N0TEST'}, watch_any=True)
         report = self.snapshots[0]
         self.assertEqual(report['state'], 'rateLimited')
+        self.assertEqual(report['contacts'][0][3], '7700')
         self.assertEqual(report['nearest']['emergencySquawk'], '7700')
 
     def test_merge_watch_failure_does_not_suppress_follow_or_squawks(self):
@@ -717,11 +851,27 @@ print('HTTP/2 200\r\n\r\n'+json.dumps({'now':time.time()*1000,'ac':[row]}))
                         3,wide_fetch=lookup,follow_hex='abc123')
         self.assertEqual(calls, [n.API_BASE+'/v2/hex/abc123']*2)
         first,lost,found = self.snapshots
+        self.assertEqual([r['flightState'] for r in self.snapshots], ['airborne','searching','reacquired'])
+        self.assertEqual(lost['lastContactAt'], first['followed']['positionTime'])
         self.assertEqual(first['nearest']['hex'], 'bbbbbb')
         self.assertEqual(first['followed']['hex'], 'abc123')
         self.assertIsNone(lost['followed'])
         self.assertIsNone(found['nearest'])
         self.assertEqual(found['followed']['hex'], 'abc123')
+
+    def test_landing_ends_direct_requests_and_keeps_normal_search(self):
+        calls = []
+        def lookup(url, *args, **kwargs):
+            calls.append(url)
+            return dict(now=self.now*1000, ac=[row(alt_baro='ground', lat=25.7)])
+        self.run_worker([feed(row()), None, None, None,
+                         dict(now=(NOW+40)*1000, ac=[row(hex='bbbbbb')])],
+                        5, wide_fetch=lookup, follow_hex='abc123')
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([r.get('flightState') for r in self.snapshots],
+                         ['airborne','possibleLanding','possibleLanding','landed',None])
+        self.assertEqual(self.snapshots[-1]['nearest']['hex'], 'bbbbbb')
+        self.assertNotIn('abc123', (self.directory/'circuit.json').read_text())
 
     def test_pause_before_follow_lookup(self):
         def pause(seconds):

@@ -57,8 +57,97 @@ Item {
     readonly property var aircraft: following && !emergencyOverride ? pinned : nearestFresh ? data.nearest : null
     readonly property bool fresh: !!aircraft
     readonly property bool waitingForFlight: following && !fresh && (data.state === "ok" || data.state === "empty")
+    property var summary: null
+    property double startedAt: 0
+    property double highest: -10000
+    property double missingSeconds: 0
+    property double previousMiss: 0
+    property string noticeKey: ""
+    property string previousRadio: ""
+    property string pendingRadio: ""
+    property var contacts: ({})
+    property var recentlySent: ({})
+    property bool primed: false
+    signal alertRequested(string kind, string details)
+    Timer { id: briefNotice; interval:30000; onTriggered:root.noticeKey="" }
+    function announce(kind, address, details) {
+        if (demo || !Safe.option(settings,kind) || !details) return
+        var key = kind + ":" + address + ":" + details
+        for (var old of Object.keys(recentlySent))
+            if (now-recentlySent[old] >= 300) delete recentlySent[old]
+        if (recentlySent[key] !== undefined || Object.keys(recentlySent).length >= 128) return
+        recentlySent[key] = now
+        alertRequested(kind,Safe.plain(details,64))
+    }
+    function observeFlight(value) {
+        if (demo || value.demo || value.partial) return
+        if (value.configured && (value.state==="ok" || value.state==="empty" || value.state==="offline" || value.state==="rateLimited")) {
+            Safe.observeContacts(contacts, value.contacts || [], now, {ready:primed}, announce)
+            if (!value.nearbyUnavailable && value.state!=="rateLimited") primed=true
+        }
+        if (!following) return
+        var target = value.followed
+        if (target && target.hex===followHex && Safe.current({state:"ok",nearest:target,generatedAt:value.generatedAt},now)) {
+            missingSeconds=0
+            previousMiss=0
+            if (Safe.number(target.altitudeFt)) highest=Math.max(highest,target.altitudeFt)
+            if (value.flightState==="reacquired") {
+                noticeKey="follow.reacquired"
+                briefNotice.restart()
+                announce("notifyRestored",followHex,Safe.safeId(followLabel))
+            }
+            var mhz=Safe.frequency(target.radioMHz)
+            if (mhz && previousRadio && previousRadio!==mhz) {
+                if (pendingRadio===mhz) {
+                    announce("notifyRadio",followHex,Safe.safeId(followLabel)+" · "+mhz+" MHz")
+                    previousRadio=mhz
+                    pendingRadio=""
+                } else pendingRadio=mhz
+            } else {
+                if (mhz) previousRadio=mhz
+                pendingRadio=""
+            }
+        } else {
+            pendingRadio=""
+            noticeKey=""
+            if (value.flightState==="searching" && !value.followUnavailable && Safe.option(settings,"expireFollow")) {
+                if (previousMiss && now-previousMiss<=45) missingSeconds+=Math.max(0,now-previousMiss)
+                previousMiss=now
+                if (missingSeconds>=900) {
+                    toggleFollow()
+                    noticeKey="follow.expired"
+                    briefNotice.restart()
+                }
+            } else {
+                previousMiss=0
+                if (value.flightState==="possibleLanding") missingSeconds=0
+            }
+        }
+        if (value.flightState==="landed") {
+            summary={label:followLabel, address:followHex, peak:highest,
+                     minutes:Math.max(0,Math.round((now-startedAt)/60)),
+                     airport:Safe.safeId(value.airportNear), time: value.lastContactAt || now}
+            announce("notifyLanding",followHex,Safe.safeId(followLabel))
+        }
+    }
+    function openSummary() {
+        if (!summary || !/^[a-f0-9]{6}$/.test(summary.address)) return false
+        var url="https://globe.adsbexchange.com/?icao="+summary.address
+        return Safe.validLink(url,"adsbx") && Qt.openUrlExternally(url)
+    }
+    property string landedLabel: ""
+    Timer { id: landingNotice; interval: 60000; onTriggered: root.landedLabel = "" }
+    readonly property bool possibleLanding: waitingForFlight && data.flightState === "possibleLanding"
+        && Safe.number(data.lastContactAt) && now - data.lastContactAt <= 20
+    readonly property string statusKey: possibleLanding ? "possibleLanding"
+        : following && !fresh && data.followUnavailable ? "followUnavailable"
+        : waitingForFlight ? "waitingForFlight"
+        : data.state === "ok" && !fresh ? "stale" : String(data.state || "loading")
     function toggleFollow() {
         if (busy || demo || shuttingDown) return
+        noticeKey=""
+        previousMiss=missingSeconds=0
+        previousRadio=pendingRadio=""
         var snapshot = root.data
         var selected = following ? null : aircraft
         if (following) {
@@ -66,6 +155,10 @@ Item {
             followLabel = ""
         } else {
             if (!fresh || !/^[0-9a-f]{6}$/.test(aircraft.hex)) return
+            landedLabel = ""
+            startedAt=now
+            highest=Safe.number(selected.altitudeFt) ? selected.altitudeFt : -10000
+            previousRadio=Safe.frequency(selected.radioMHz)
             followLabel = Safe.plain(aircraft.displayId, 24)
             followHex = aircraft.hex
         }
@@ -73,7 +166,7 @@ Item {
         // Keep the last fresh sample while the worker respects its poll budget.
         // The usual age and identity checks still apply during this transition.
         if (snapshot.state === "ok" || snapshot.state === "empty")
-            root.data = Object.assign({}, snapshot, {followed:selected})
+            root.data = Object.assign({}, snapshot, {followed:selected, flightState:"", lastContactAt:null})
     }
     property int crashCount: 0
     property bool readerMature: false
@@ -95,8 +188,11 @@ Item {
                     // A pending lookup should not flash a lower priority contact
                     // over a fresh alert or erase a still-fresh followed aircraft.
                     var next = value.nearest
-                    if (root.pinned && !value.followed) value.followed = root.pinned
-                    if (root.nearestFresh && (!next || next.hex !== root.data.nearest.hex)) {
+                    var ground = value.flightState === "possibleLanding"
+                    if (root.pinned && !value.followed && !ground) value.followed = root.pinned
+                    if (!value.followed && !ground && root.possibleLanding)
+                        value.flightState = "possibleLanding"
+                    if (root.nearestFresh && !(ground && root.data.nearest.hex === root.followHex) && (!next || next.hex !== root.data.nearest.hex)) {
                         var previous = root.data.nearest
                         if ((previous.emergencySquawk && !(next && next.emergencySquawk))
                             || (previous.watched && !(next && (next.watched || next.emergencySquawk)))) {
@@ -104,6 +200,15 @@ Item {
                             value.state = "ok"
                         }
                     }
+                }
+                root.observeFlight(value)
+                if (root.following && !value.partial && value.flightState === "landed") {
+                    root.landedLabel = root.followLabel
+                    landingNotice.restart()
+                    root.followHex = ""
+                    root.followLabel = ""
+                    // The worker has dropped the address. Keep future starts in sync.
+                    root.readerOptions = root.readerOptions.filter(arg => arg !== "--follow-stdin")
                 }
                 root.data = value
                 if (value.partial !== true && root.readerMature && value.configured === true && (value.state === "ok" || value.state === "empty"))
@@ -116,6 +221,7 @@ Item {
         root.pendingControl = payload
         root.lastAction = payload.action
         if (payload.action === "pause") {
+            previousMiss=0
             // Wait for the worker and its curl child to exit before saving
             // and acknowledging Pause. No queued restart may race this stop.
             root.pausing = true
@@ -145,6 +251,16 @@ Item {
     }
     function syncReaderSettings() {
         if (root.settings === null) return
+        if (!Safe.option(settings,"expireFollow")) previousMiss=missingSeconds=0
+        if (root.demo) {
+            root.followHex = ""
+            root.followLabel = ""
+            root.landedLabel = ""
+            root.noticeKey = ""
+            root.contacts = ({})
+            root.primed = false
+            root.summary = null
+        }
         var options = ["--range-miles", String(root.rangeMiles), "--watch-stdin", "--squawk-codes=" + root.activeSquawkCodes]
             .concat(root.following ? ["--follow-stdin"] : [])
             .concat(root.watchAnyRange ? ["--watch-any-range"] : [])

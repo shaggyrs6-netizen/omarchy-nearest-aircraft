@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Nearest airborne aircraft. Exact home coordinates and telemetry never enter logs."""
 import argparse
+from collections import deque, namedtuple
 import ctypes
 import datetime as dt
 import email.utils
@@ -372,7 +373,7 @@ class ClockSkewError(ValueError):
     """A valid feed timestamp falls outside the allowed local clock window."""
 
 
-def collect_reports(data,home,now,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),squawk_codes=EMERGENCY_CODES,*,alerts_only=False,only_hex=None):
+def collect_reports(data,home,now,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),squawk_codes=EMERGENCY_CODES,*,alerts_only=False,only_hex=None,ground_reports=None,follow_address=None):
     if not valid_range(range_miles):raise ValueError("range")
     if not isinstance(data,dict) or not isinstance(data.get('ac'),list) or len(data['ac'])>5000:
         raise ValueError('schema')
@@ -387,7 +388,7 @@ def collect_reports(data,home,now,range_miles=DEFAULT_RANGE_MILES,watch_tails=()
         if not isinstance(code,str) or not re.fullmatch(r'~?[0-9a-fA-F]{6}',code):
             counts['invalidRejected']+=1;continue
         if only_hex and code.lower() != only_hex:continue
-        if row.get('alt_baro')=='ground' or row.get('on_ground') is True or row.get('ground') is True or row.get('category') in ('C1','C2','C3'):
+        if row.get('category') in ('C1','C2','C3'):
             counts['groundRejected']+=1;continue
         lat,lon,age=row.get('lat'),row.get('lon'),row.get('seen_pos')
         if not all(number(v) for v in (lat,lon,age)) or abs(lat)>90 or abs(lon)>180 or age<0:
@@ -396,6 +397,14 @@ def collect_reports(data,home,now,range_miles=DEFAULT_RANGE_MILES,watch_tails=()
         if now-position_time>MAX_AGE or position_time-now>5:
             counts['staleRejected']+=1;continue
         baro,geom=row.get('alt_baro'),row.get('alt_geom')
+        if baro == 'ground' or row.get('on_ground') is True or row.get('ground') is True:
+            counts['groundRejected'] += 1
+            if (ground_reports is not None and row.get('on_ground') is not False
+                    and row.get('ground') is not False):
+                tail = identifier(row.get('r'), 24)
+                if code.lower() == follow_address or tail in watch_tails:
+                    ground_reports.append((position_time, code.lower(), tail, lat, lon))
+            continue
         altitude=baro if number(baro) and -2000<=baro<=65000 else None
         basis='barometric'
         if altitude is None and number(geom) and -2000<=geom<=100000:altitude=geom;basis='geometric'
@@ -403,7 +412,7 @@ def collect_reports(data,home,now,range_miles=DEFAULT_RANGE_MILES,watch_tails=()
         if altitude is None and row.get('on_ground') is not False:
             counts['invalidRejected']+=1;continue
         metres,bearing,direction=distance_bearing(home['latitude'],home['longitude'],lat,lon)
-        if not alerts_only and not only_hex and metres>range_miles*1609.344:continue
+        if not alerts_only and not only_hex and code.lower() != follow_address and metres>range_miles*1609.344:continue
         counts['eligible']+=1
         display,kind,military,flight=display_identity(dict(row,hex=code.lower()))
         tail=identifier(row.get('r'),24);callsign=identifier(row.get('flight'))
@@ -420,20 +429,134 @@ def collect_reports(data,home,now,range_miles=DEFAULT_RANGE_MILES,watch_tails=()
         candidates.append({'_observedAt':timestamp, '_reportedSquawk':bool(reported),'emergencySquawk':emergency,'watched':watched,'hex':code.lower(),'displayId':display,'idKind':kind,'tail':tail,'callsign':callsign,
             'military':military,'aircraftType':identifier(row.get('t'),12),'altitudeFt':altitude,'altitudeBasis':basis,
             'distanceMi':metres/1609.344,'bearingDeg':bearing,'direction':direction,'positionTime':position_time,
-            'fr24Url':fr24,'adsbxUrl':adsbx, '_radio':(lat,lon,baro,row.get('track'),row.get('baro_rate'))})
+            'fr24Url':fr24,'adsbxUrl':adsbx, 'speedKt':bounded(row.get('gs'),0,1200),'headingDeg':bounded(row.get('true_heading'),0,360), '_radio':(lat,lon,baro,row.get('track'),row.get('baro_rate'))})
     return candidates, counts
 
 
-def display_report(item):
+# These special cases use the same estimates as the localised radio labels.
+SPECIAL_MHZ = {'tower':'118.600', 'approachEast':'118.400', 'approachWest':'119.350',
+               'nashvilleFinal':'124.750', 'memphisSmyrna':'118.875',
+               'memphisClarksville':'124.125', 'atlantaTowerNorth':'119.100',
+               'atlantaFinalNorth':'127.250'}
+ARRIVALS = {'nashvilleFinal','tower','airportApproach','airportTower','atlantaApproach',
+            'atlantaFinalNorth','atlantaTower','atlantaTowerNorth','approachEast','approachWest'}
+
+
+def bounded(value, low, high):
+    return value if number(value) and low <= value <= high else None
+
+
+def motion(item, history):
+    lat, lon, _, heading, rate = item['_radio']
+    heading = bounded(heading, 0, 360)
+    rate = bounded(rate, -10000, 10000)
+    speed = item.get('speedKt')
+    # Require a continuous short segment, with comparable altitude sources.
+    points = []
+    stamp = item['positionTime']
+    for point in reversed(history):
+        if point.time >= stamp:
+            continue
+        newer = points[-1].time if points else stamp
+        if stamp - point.time > 50 or newer - point.time > 25:
+            break
+        points.append(point)
+    stable = False
+    if points and stamp - points[-1].time >= 10:
+        prev = points[-1]
+        elapsed = stamp - prev.time
+        metres, bearing, _ = distance_bearing(prev.latitude, prev.longitude, lat, lon)
+        derived = metres / elapsed * 3600 / 1852
+        if 35 <= derived <= 800:
+            if heading is None:
+                heading = bearing
+            if speed is None:
+                speed = derived
+            stable = (len(points) >= 2 and track_difference(heading, bearing) <= 15
+                      and abs(derived - speed) < max(25, speed * .25)
+                      and all(p.heading is None or track_difference(heading, p.heading) <= 20 for p in points))
+        if stable:
+            newer_lat, newer_lon = lat, lon
+            for point in points:
+                length, leg, _ = distance_bearing(point.latitude, point.longitude, newer_lat, newer_lon)
+                if length < 40 or track_difference(leg, heading) > 25:
+                    stable = False
+                    break
+                newer_lat, newer_lon = point.latitude, point.longitude
+        if (prev.basis == item['altitudeBasis'] and prev.altitude is not None
+                and item['altitudeFt'] is not None):
+            trend = (item['altitudeFt'] - prev.altitude) * 60 / elapsed
+            if abs(trend) <= 8000:
+                if rate is None:
+                    rate = trend
+                elif abs(trend - rate) <= 600:
+                    rate = .6 * rate + .4 * trend
+                else:
+                    stable = False
+    return heading, rate, speed, stable
+
+
+def projected_radio(lat, lon, altitude, heading, rate, speed, current):
+    # Short straight-line projection. Require two consecutive matches beyond
+    # a boundary. Never infer a frequency for a facility-only match.
+    if None in (altitude, heading, rate, speed) or not 45 <= speed <= 700 or abs(rate) > 4000:
+        return None
+    previous = None
+    for seconds in (30, 60, 90, 120, 150, 180):
+        height = altitude + rate * seconds / 60
+        if height < 100:
+            break
+        arc = speed * seconds * 1852 / 3600 / 6371008.8
+        start, course = math.radians(lat), math.radians(heading)
+        end = math.asin(max(-1, min(1, math.sin(start)*math.cos(arc) +
+                                    math.cos(start)*math.sin(arc)*math.cos(course))))
+        delta = math.atan2(math.sin(course)*math.sin(arc)*math.cos(start),
+                           math.cos(arc)-math.sin(start)*math.sin(end))
+        info = {}
+        hint, code, _ = atc_lookup(math.degrees(end), (lon+math.degrees(delta)+180)%360-180,
+                                   height, heading, rate, details=info)
+        mhz = SPECIAL_MHZ.get(hint, info.get('atcMHz', ''))
+        key = (hint, code, mhz)
+        if (hint and hint not in ('airport','nashville','atlanta','regionalCenter')
+                and key != current and (code != current[1] or mhz and mhz != current[2])
+                and previous == key):
+            return dict(hint=hint, code=code, mhz=mhz)
+        previous = key
+    return None
+
+
+def landing_airport(lat, lon):
+    choices = sorted((distance_bearing(lat, lon, a, b)[0], code)
+                     for code, _, a, b, *_ in atc_data()[0] if abs(a-lat) <= .05)
+    if choices and choices[0][0] <= 4000 and (len(choices) == 1 or choices[1][0] - choices[0][0] > 1000):
+        return choices[0][1]
+    return ''
+
+
+def display_report(item, history=()):
     if not item:
         return None
     result = item.copy()
     result.pop('_reportedSquawk')
     result.pop('_observedAt')
     radio = result.pop('_radio')
-    result['atcHint'], result['atcCode'], result['atcName'] = atc_lookup(*radio, details=result)
+    lat, lon, baro, _, _ = radio
+    heading, rate, speed, stable = motion(item, history)
+    baro = bounded(baro, -2000, 65000)
+    result.update(trackDeg=heading, verticalFpm=rate, speedKt=speed)
+    hint, code, name = atc_lookup(lat, lon, baro, heading, rate, details=result)
+    result.update(atcHint=hint, atcCode=code, atcName=name)
+    mhz = SPECIAL_MHZ.get(hint, result.get('atcMHz', ''))
+    result['radioMHz'] = mhz
+    result['confidence'] = 'moderate' if mhz and stable else 'limited'
+    if stable and hint:
+        result['nextRadio'] = projected_radio(lat, lon, baro, heading, rate, speed, (hint, code, mhz))
+    result['phase'] = ('unknown' if rate is None else 'climb' if rate >= 300 else
+                       'approach' if rate <= -300 and hint in ARRIVALS else
+                       'descent' if rate <= -300 else
+                       'cruise' if baro is not None and baro >= 18000 else 'level')
     if result['atcHint'] in ('approachEast', 'approachWest'):
-        result['descendingToFinal'] = radio[4] < 0 and radio[2] <= 6000
+        result['descendingToFinal'] = rate < 0 and baro <= 6000
     return result
 
 
@@ -769,7 +892,7 @@ def emit(data):
     print(json.dumps(data,allow_nan=False,separators=(',',':')),flush=True)
 
 def demo_snapshot(kind='airline', watch_tails=()):
-    now=time.time();row={'hex':'abc123','lat':36.201,'lon':-86.51,'seen_pos':0,'r':'N123AB','t':'B738','flight':'BAW232','alt_baro':31000}
+    now=time.time();row={'hex':'abc123','lat':36.201,'lon':-86.51,'seen_pos':0,'r':'N123AB','t':'B738','flight':'BAW232','alt_baro':31000,'track':72,'gs':446,'baro_rate':0}
     if kind=='ga':row.update(flight='N123AB',t='C172',alt_baro=3200)
     if kind=='military':row.update(flight='RCH123',r='10-0215',t='C17',dbFlags=1,alt_baro=18000)
     result,_=nearest({'now':now*1000,'ac':[row]},{'latitude':36.2,'longitude':-86.52},now,watch_tails=watch_tails)
@@ -787,22 +910,81 @@ def follow_match(data, home, now, follow_hex, range_miles, watch_tails, squawk_c
     return reports.select(now)[1]
 
 
+FlightPoint = namedtuple('FlightPoint', 'time latitude longitude altitude basis heading vertical_rate')
+
+
+class FlightTrack:
+    """Private to one follow session. Only completed polls advance the track."""
+
+    def __init__(self):
+        self.history = deque(maxlen=30)
+        self.last_contact = 0
+        self.ground_since = 0
+        self.ground_count = 0
+        self.searching = False
+
+    def prune(self, now):
+        while self.history and now - self.history[0].time > 300:
+            self.history.popleft()
+
+    def observe(self, now, aircraft, ground):
+        self.prune(now)
+        if aircraft:
+            stamp = aircraft['positionTime']
+            if stamp > self.last_contact:
+                lat, lon, _, heading, rate = aircraft['_radio']
+                self.history.append(FlightPoint(stamp, lat, lon, aircraft['altitudeFt'],
+                                                aircraft['altitudeBasis'],
+                                                heading if number(heading) and 0 <= heading <= 360 else None,
+                                                rate if number(rate) else None))
+                self.last_contact = stamp
+            recovered = self.searching or self.ground_count > 0
+            self.searching = False
+            self.ground_count = self.ground_since = 0
+            return 'reacquired' if recovered else 'airborne'
+        if ground:
+            if ground > self.last_contact:
+                if not self.ground_count or ground - self.last_contact > 35:
+                    self.ground_since = ground
+                    self.ground_count = 0
+                self.last_contact = ground
+                self.ground_count += 1
+            if self.ground_count >= 3 and ground - self.ground_since >= 20:
+                return 'landed'
+            return 'possibleLanding'
+        self.ground_count = self.ground_since = 0
+        self.searching = True
+        return 'searching'
+
+
 class PollReports:
     """Combine only this poll's observations. Never persist aircraft or positions."""
 
-    def __init__(self, home, radius, tails, codes, watch_any, squawk_any, address):
+    def __init__(self, home, radius, tails, codes, watch_any, squawk_any, address, track=None):
         self.home, self.radius = home, radius
         self.tails, self.codes = tails, codes
         self.watch_any, self.squawk_any = watch_any, squawk_any
         self.address = address
+        self.track = track
+        self.ground_reports = {}
+        self.alerts = []
+        self.selected = None
         self.by_hex = {}
         self.counts = {}
 
     def add(self, data, now, scope, tails=(), codes=()):
         # Validate each endpoint's identity before using the full alert settings.
+        grounds = []
         rows, counts = collect_reports(data, self.home, now, self.radius, self.tails, self.codes,
                                       alerts_only=scope in ('watchlist', 'squawk'),
-                                      only_hex=self.address if scope == 'follow' else None)
+                                      only_hex=self.address if scope == 'follow' else None,
+                                      follow_address=self.address,
+                                      ground_reports=grounds if scope != 'squawk' else None)
+        for stamp, code, tail, lat, lon in grounds:
+            if tails and tail not in tails:
+                continue
+            if stamp > self.ground_reports.get(code, (0,))[0]:
+                self.ground_reports[code] = (stamp, tail, lat, lon)
         if scope == 'nearby':
             self.counts = counts
         for item in rows:
@@ -812,13 +994,38 @@ class PollReports:
                 continue
             self.by_hex.setdefault(item['hex'], []).append(item)
 
+    def latest_ground(self, now):
+        if not self.track:
+            return 0
+        stamp = self.ground_reports.get(self.address, (0,))[0]
+        if -5 <= now - stamp <= MAX_AGE and (stamp > self.track.last_contact or
+                (self.track.ground_count and stamp == self.track.last_contact)):
+            return stamp
+        return 0
+
+    def fresh_rows(self, code, now):
+        rows = [r for r in self.by_hex.get(code, ()) if -5 <= now - r['positionTime'] <= MAX_AGE]
+        if code != self.address or not self.track:
+            floor = self.ground_reports.get(code, (0,))[0]
+            return [r for r in rows if r['positionTime'] >= floor] if floor else rows
+        # Never rewind a flight or revive an old airborne fix during a coverage gap.
+        floor = self.track.last_contact
+        ground = self.latest_ground(now)
+        return [r for r in rows if r['positionTime'] >= max(floor, ground)
+                and (r['positionTime'] > floor or not (self.track.ground_count or self.track.searching))]
+
     def has_position(self, now):
-        return any(now - r['positionTime'] <= MAX_AGE for r in self.by_hex.get(self.address, ()))
+        return bool(self.latest_ground(now) or self.fresh_rows(self.address, now))
 
     def select(self, now):
         best = followed = None
-        for code, observations in self.by_hex.items():
-            fresh = [r for r in observations if -5 <= now - r['positionTime'] <= MAX_AGE]
+        self.alerts = []
+        for code, (stamp, tail, lat, lon) in self.ground_reports.items():
+            if tail in self.tails and -5 <= now-stamp <= MAX_AGE and (
+                    self.watch_any or distance_bearing(self.home['latitude'], self.home['longitude'], lat, lon)[0] <= self.radius*1609.344):
+                self.alerts.append([code, tail, 'ground', '', stamp])
+        for code in self.by_hex:
+            fresh = self.fresh_rows(code, now)
             if not fresh:
                 continue
             # A missing squawk is not a cancellation. A newer explicit code is.
@@ -835,13 +1042,18 @@ class PollReports:
             item['watched'] = bool(item['tail'] in self.tails and (local or self.watch_any))
             if not local and not self.squawk_any:
                 item['emergencySquawk'] = ''
+            if item['watched'] or item['emergencySquawk']:
+                self.alerts.append([code, item['tail'] if item['watched'] else '',
+                                    'inside' if local else 'outside', item['emergencySquawk'], item['positionTime']])
             if code == self.address:
                 followed = item
             if local or item['watched'] or item['emergencySquawk']:
                 if best is None or alert_priority(item) < alert_priority(best):
                     best = item
-        winner = display_report(best)
-        return winner, (winner if best is followed else display_report(followed))
+        self.selected = followed
+        history = self.track.history if self.track else ()
+        winner = display_report(best, history if best is followed else ())
+        return winner, (winner if best is followed else display_report(followed, history))
 
 
 def scheduled_state(code, configured, circuit, **fields):
@@ -854,12 +1066,14 @@ def scheduled_state(code, configured, circuit, **fields):
 
 
 def selection_report(reports, circuit, retries, *, partial=False):
-    best, followed = reports.select(time.time())
+    now = time.time()
+    best, followed = reports.select(now)
     if circuit.get('httpStatus') == 429:
         # Keep a fresh emergency visible until its normal expiry.
         emergency = best if best and best['emergencySquawk'] else None
         return scheduled_state('rateLimited', True, circuit, httpStatus=429, nearest=emergency,
-                               followed=emergency if best is followed else None)
+                               followed=emergency if best is followed else None,
+                               contacts=[r for r in reports.alerts if r[3]][:64])
     nearby_down = 'nearby' in retries
     status = 'ok' if best else 'offline' if nearby_down and not followed else 'empty'
     result = state(status, True, nearest=best, counts=reports.counts,
@@ -867,6 +1081,20 @@ def selection_report(reports, circuit, retries, *, partial=False):
                    nearbyUnavailable=nearby_down)
     if reports.address:
         result.update(followed=followed, followUnavailable='follow' in retries and not followed)
+    if not partial and reports.alerts:
+        result['contacts'] = sorted(reports.alerts, key=lambda r: not r[3])[:64]
+    if reports.track:
+        ground = reports.latest_ground(now)
+        if not partial:
+            result['flightState'] = reports.track.observe(now, reports.selected, ground)
+            if result['flightState'] == 'landed':
+                _, _, lat, lon = reports.ground_reports[reports.address]
+                result['airportNear'] = landing_airport(lat, lon)
+        elif ground and not followed:
+            result['flightState'] = 'possibleLanding'
+        contact = max(reports.track.last_contact, ground)
+        if contact:
+            result['lastContactAt'] = contact
     if partial:
         result['partial'] = True
     if retries:
@@ -974,6 +1202,7 @@ def worker(directory,demo=False,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),s
     try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:return 3
     parent=os.getppid();last_revision=None;last_state=None;last_fetch=0
+    track = None
     wide_queries = tuple(wide_alert_queries(watch_tails, squawk_codes, watch_any, squawk_any))
     while not stopping and os.getppid()==parent:
         home=read_local(directory/'home.json')
@@ -982,6 +1211,11 @@ def worker(directory,demo=False,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),s
         configured=valid_home(home)
         if revision!=last_revision:
             last_revision=revision;last_state=None
+            track = None
+        if follow_hex and track is None:
+            track = FlightTrack()
+        if track:
+            track.prune(time.time())
         if not configured:code='configure'
         elif not home['enabled']:code='paused'
         elif circuit.get('blocked'):code='blocked'
@@ -998,7 +1232,7 @@ def worker(directory,demo=False,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),s
                 if not poll_is_current(directory, home):
                     continue
                 reports = PollReports(home, range_miles, watch_tails, squawk_codes,
-                                      watch_any, squawk_any, follow_hex)
+                                      watch_any, squawk_any, follow_hex, track)
                 report = poll_aircraft(directory, home, parent, circuit, reports, wide_queries)
                 if report is None:
                     continue
@@ -1011,6 +1245,9 @@ def worker(directory,demo=False,range_miles=DEFAULT_RANGE_MILES,watch_tails=(),s
             write_local(directory/'circuit.json',circuit)
             if not poll_is_current(directory, home):
                 continue
+            if report.get('flightState') == 'landed':
+                track.history.clear()
+                follow_hex, track = '', None
             emit(report)
             time.sleep(.5);continue
         if code and code != last_state:

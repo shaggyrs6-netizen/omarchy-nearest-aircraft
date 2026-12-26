@@ -36,12 +36,25 @@ ShellRoot {
  }
  TestCase {
  name:"AircraftClickAndRange"; when:win.visible
+ Component {
+     id:backdrop
+     Rectangle {
+         property var view
+         width:view.width+36
+         height:view.height+36
+         color:Commons.Color.background
+         ShaderEffectSource { anchors.fill:parent; anchors.margins:18; sourceItem:parent.view }
+     }
+ }
  function capture(item, variable) {
      var path = Quickshell.env(variable)
      if (!path) return
+     var background=backdrop.createObject(item.Window.window.contentItem,{view:item,x:600})
+     wait(230)
      var saved = false
-     verify(item.grabToImage(function(image) { saved = image.saveToFile(path) }))
+     verify(background.grabToImage(function(image) { saved = image.saveToFile(path) },Qt.size(Math.round(background.width*2),Math.round(background.height*2))))
      tryVerify(function() { return saved }, 3000)
+     background.destroy()
  }
  function test_aircraftMouseButtons() {
  try {
@@ -91,6 +104,7 @@ ShellRoot {
  var coverage=findChild(widget,"liveAtcCoverage");verify(coverage!==null);verify(coverage.visible)
  compare(coverage.text,"No matching LiveATC feed listed")
  verify(radio.text.includes("Browse Memphis Center feeds"))
+ capture(card,"NEAREST_TEST_MEM")
  var demoData = svc.data
  var nationwideCases = JSON.parse(Quickshell.env("NEAREST_TEST_ATC_CASES"))
  svc.data = Object.assign({}, demoData, {nearest:Object.assign({}, demoData.nearest, {atcHint:"memphisClarksville"})})
@@ -159,6 +173,13 @@ ShellRoot {
  verify(widget.opened)
  verify(!radio.visible)
  verify(!coverage.visible)
+ var option=findChild(widget,"optionList").itemAt(6)
+ verify(option && !option.checked)
+ option.clicked()
+ tryVerify(()=>option.checked)
+ option.clicked()
+ tryVerify(()=>!option.checked)
+ capture(findChild(widget,"flightOptions"),"NEAREST_TEST_OPTIONS")
  var watchRange=findChild(widget,"watchRange")
  var squawkRange=findChild(widget,"squawkRange")
  compare(watchRange.value,"local")
@@ -250,7 +271,10 @@ ShellRoot {
  tryCompare(svc,"demo",false)
  tryVerify(() => svc.data.state === "configure",5000)
  var now = Date.now()/1000
- var arrival = Object.assign({}, nationwideCases.miamiArrival, {positionTime:now})
+ var arrival = Object.assign({}, nationwideCases.trend, {positionTime:now})
+ compare(arrival.phase,"approach")
+ compare(arrival.nextRadio.code,"KMIA")
+ compare(arrival.nextRadio.mhz,"123.900")
  svc.data = {state:"ok", generatedAt:now, configured:true, nearest:arrival}
  var alertIcon = findChild(widget,"alertIcon")
  var flightIcon = findChild(widget,"flightIcon")
@@ -258,10 +282,17 @@ ShellRoot {
  compare(flightIcon.text,"✈")
  var follow = findChild(widget,"followFlight")
  tryVerify(() => follow.visible && follow.enabled)
+ wait(250) // The panel grows from its compact empty state before hit testing.
  mouseClick(follow)
  verify(svc.following)
  compare(svc.aircraft.hex,arrival.hex)
  compare(follow.text,"Stop following")
+ verify(findChild(widget,"nextRadio").text.includes("123.900"))
+ verify(findChild(widget,"motion").text.includes("170 kt"))
+ compare(findChild(widget,"profile").shape,"jet")
+ capture(card,"NEAREST_TEST_PHASE")
+ capture(widget,"NEAREST_TEST_TREND")
+ svc.data = {state:"ok", generatedAt:now, configured:true, nearest:arrival, followed:arrival}
  verify(!alertIcon.visible && flightIcon.visible)
  compare(flightIcon.text,"◎")
  var watched = Object.assign({}, arrival, {watched:true})
@@ -285,9 +316,23 @@ ShellRoot {
  verify(svc.waitingForFlight)
  verify(!findChild(widget,"openLiveAtc").visible)
  compare(widget.statusText,"◎ Awaiting position")
+ svc.data = Object.assign({}, svc.data, {flightState:"possibleLanding",lastContactAt:svc.now-4})
+ compare(widget.statusText,"◎ Possible landing")
+ capture(card,"NEAREST_TEST_GROUND")
+ verify(findChild(widget,"flightNotice").text.includes("Last contact"))
+ svc.data = Object.assign({}, svc.data, {flightState:"reacquired",followed:watched})
+ verify(findChild(widget,"flightNotice").text.includes("Contact restored"))
+ capture(card,"NEAREST_TEST_RECOVER")
  wait(100)
  mouseClick(follow)
  verify(!svc.following)
+ svc.summary={label:"N123AB",address:"abc123",airport:"KMIA",minutes:84,peak:41000,time:now}
+ svc.data={state:"empty",configured:true,nearest:null}
+ wait(50)
+ verify(findChild(widget,"flightSummary").visible)
+ capture(card,"NEAREST_TEST_SUMMARY")
+ findChild(widget,"dismissSummary").clicked()
+ verify(!svc.summary)
  console.log("REGRESSION PASS: left-click opens saved tracker for fresh aircraft; right-click details and middle-click settings verified")
  widget.close()
  } catch (error) {

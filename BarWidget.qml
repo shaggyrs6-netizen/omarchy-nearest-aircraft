@@ -16,6 +16,30 @@ BarWidget {
     readonly property var aircraft: fresh ? svc.aircraft : null
     readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
     Translations { id:strings; directory:Qt.resolvedUrl("i18n") }
+    property var pendingAlerts: []
+    Connections {
+        target: root.svc
+        function onAlertRequested(kind, details) {
+            if (root.svc.stateDirectory || root.svc.demo || root.pendingAlerts.length >= 8) return
+            root.pendingAlerts.push(Safe.plain(strings.t("event."+kind)+" · "+details,128))
+            if (!alertTimer.running) alertTimer.start()
+        }
+    }
+    Timer {
+        id: alertTimer
+        interval: 1500
+        triggeredOnStart: true
+        repeat: true
+        onTriggered: {
+            if (!root.pendingAlerts.length || !root.svc || root.svc.demo || root.svc.pausing) {
+                root.pendingAlerts=[]
+                stop()
+                return
+            }
+            Quickshell.execDetached(["/usr/bin/notify-send","--transient","--app-name=Nearest Aircraft",
+                                     "--expire-time=6500","--","Nearest Aircraft",root.pendingAlerts.shift()])
+        }
+    }
     Binding {
         target: root.svc
         property: "settings"
@@ -29,7 +53,7 @@ BarWidget {
         ? strings.t("alerts.squawk").arg(aircraft.emergencySquawk) : aircraft.watched ? strings.t("alerts.watched") : ""
     readonly property color alertColor: aircraft && aircraft.emergencySquawk ? "#ff5252"
         : aircraft && aircraft.watched ? "#ff992e" : foreground
-    readonly property string stateKey: !svc ? "loading" : svc.following && !fresh && svc.data.followUnavailable ? "followUnavailable" : svc.waitingForFlight ? "waitingForFlight" : svc.data.state === "ok" && !fresh ? "stale" : String(svc.data.state || "loading")
+    readonly property string stateKey: svc ? svc.statusKey : "loading"
     readonly property string statusText: {
         if (svc && svc.retryClock && !fresh && (svc.retryScope === "feed"
                 || (svc.retryScope === "nearby" && stateKey === "offline")
@@ -111,7 +135,8 @@ BarWidget {
                     renderType:Text.NativeRendering
                 }
                 PlainText { id:dividerOne; text:"·"; anchors.verticalCenter:parent.verticalCenter; color:root.foreground; opacity:.38 }
-                PlainText { id:altitude; text:root.altitudeText; wrapMode:Text.NoWrap; anchors.verticalCenter:parent.verticalCenter; color:root.foreground; opacity:.86; renderType:Text.NativeRendering }
+                PlainText { id:altitude; text:(Safe.option(root.settings,"showTrend") && root.aircraft ?
+                    (root.aircraft.phase==="climb" ? "↗ " : ["descent","approach"].includes(root.aircraft.phase) ? "↘ " : "") : "") + root.altitudeText; wrapMode:Text.NoWrap; anchors.verticalCenter:parent.verticalCenter; color:root.foreground; opacity:.86; renderType:Text.NativeRendering }
                 PlainText { id:dividerTwo; text:"·"; anchors.verticalCenter:parent.verticalCenter; color:root.foreground; opacity:.38 }
                 PlainText { id:distance; text:root.distanceText; wrapMode:Text.NoWrap; anchors.verticalCenter:parent.verticalCenter; color:root.foreground; opacity:.86; renderType:Text.NativeRendering }
             }
@@ -120,6 +145,10 @@ BarWidget {
     }
     readonly property bool opened: panel.opened
     readonly property bool popoutSwitchClosing: false
+    function setOption(key, value) {
+        if (!Object.prototype.hasOwnProperty.call(Safe.options,key) || !root.bar || !root.bar.shell) return false
+        return root.bar.shell.updateEntryInline(root.moduleName,Object.assign({},root.settings,{[key]:value===true}))===true
+    }
     function setRange(value) {
         if (!Safe.number(value) || value !== Math.floor(value) || value<1 || value>100 || !root.bar || !root.bar.shell) return false
         if (root.settings && root.settings.rangeMiles === value) return true

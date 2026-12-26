@@ -42,6 +42,7 @@ Panel {
                     height: item ? item.implicitHeight : 0
                     sourceComponent: AircraftCard {
                         settingsMode: root.widget.settingsMode
+                        changeOption: root.widget.setOption
                         changeSquawks: root.widget.setSquawks
                         changeAlertRange: root.widget.setAlertRange
                         onSettingsRequested: root.widget.openSettings()

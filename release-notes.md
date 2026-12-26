@@ -1,3 +1,16 @@
+# Nearest Aircraft v0.3.0-beta.3 · 26 December 2026
+
+**Follow a flight from climb to landing.** The bar can show climb and descent arrows. The popup adds rotating aircraft profiles, flight phase, speed, track or heading and vertical rate when available.
+
+- A short in-memory track supports reacquisition and US radio estimates. A steady track can show a possible next facility or frequency. Browser audio stays on the chosen feed.
+- Three distinct ground fixes spanning 20 seconds or more end following and leave a dismissible summary. Missing coverage alone cannot confirm landing. The optional 15-minute timeout starts disabled.
+- Middle-click for six individual notification switches. Watchlist takeoff and entry, emergency and landing alerts start enabled. Restored contact and frequency changes are opt-in.
+- Following works wherever ADSB.fi provides coverage. Radio and nearby-airport estimates use bundled US data. Exact controller assignments and receiver coverage remain unverified.
+
+After updating, run `omarchy restart shell`. The temporary selection and summary clear on restart. Verify your range, watchlist and squawk settings. See [test cases](TESTING.md) and [screenshots](README.md#screenshots).
+
+---
+
 # Nearest Aircraft v0.3.0-beta.2 · 22 December 2026
 
 **See nearby aircraft sooner.** The bar shows fresh results while it checks your watchlist, selected squawk codes and followed aircraft. Requests still run one at a time. This update shortens the wait to see available results without increasing the polling rate.

@@ -10,6 +10,9 @@ ColumnLayout {
     objectName: "aircraftCard"
     property var svc: null
     property bool settingsMode: false
+    property var changeOption: null
+    property bool optionError: false
+    property var forecast: aircraft && aircraft.nextRadio ? aircraft.nextRadio : null
     property var changeSquawks: null
     property var changeAlertRange: null
     property bool alertRangeError: false
@@ -88,7 +91,20 @@ ColumnLayout {
     PlainText {
         Layout.fillWidth:true
         visible: !root.settingsMode && !root.fresh
-        text: strings.t("state." + (!svc ? "loading" : svc.following && svc.data.followUnavailable ? "followUnavailable" : svc.waitingForFlight ? "waitingForFlight" : svc.data.state === "ok" ? "stale" : svc.data.state),strings.t("state.error"))
+        text: strings.t("state." + (svc ? svc.statusKey : "loading"),strings.t("state.error"))
+    }
+    PlainText {
+        objectName: "flightNotice"
+        Layout.fillWidth: true
+        visible: !root.settingsMode && text !== ""
+        text: !svc || root.demo ? ""
+            : svc.noticeKey==="follow.expired" ? strings.t("follow.expired")
+            : svc.landedLabel && !svc.summary ? strings.t("follow.landed").arg(svc.landedLabel)
+            : root.following && svc.pinned && (svc.data.flightState === "reacquired" || svc.noticeKey==="follow.reacquired")
+                ? strings.t("follow.reacquired").arg(svc.followLabel)
+            : root.following && !svc.pinned && Safe.number(svc.data.lastContactAt)
+                ? strings.t("follow.contact").arg(Math.max(0, Math.floor(svc.now - svc.data.lastContactAt)))
+            : ""
     }
     PlainText {
         objectName: "retryCountdown"
@@ -105,7 +121,37 @@ ColumnLayout {
         Layout.fillWidth:true
         spacing: Style.space(8)
         PlainText { Layout.fillWidth:true; visible:root.alertLabel !== ""; text:root.alertLabel; color:root.alertColor; font.bold:true }
-        PlainText { Layout.fillWidth:true; text:aircraft ? Safe.plain(aircraft.displayId,24) : ""; font.pixelSize:Style.font.title; font.bold:true; color:Commons.Color.accent }
+        RowLayout {
+            Layout.fillWidth:true
+            spacing:Style.space(14)
+            FlightGlyph { plane:root.aircraft; objectName:"profile" }
+            ColumnLayout {
+                Layout.fillWidth:true
+                spacing:Style.space(3)
+                RowLayout {
+                    Layout.fillWidth:true
+                    PlainText { Layout.fillWidth:true; text:aircraft ? Safe.plain(aircraft.displayId,24) : ""; font.pixelSize:Style.font.title; font.bold:true; color:Commons.Color.accent }
+                    PlainText { objectName:"phase"; visible:!!aircraft && !!aircraft.phase && aircraft.phase!=="unknown"; text:visible ? strings.t("phase."+aircraft.phase) : ""; font.bold:true }
+                }
+                PlainText {
+                    objectName:"motion"
+                    Layout.fillWidth:true
+                    visible:text!==""
+                    text:{
+                        if (!aircraft) return ""
+                        var bits=[]
+                        if (Safe.number(aircraft.speedKt)) bits.push(Math.round(aircraft.speedKt)+" kt")
+                        var hdg=Safe.number(aircraft.headingDeg)
+                        var angle=hdg ? aircraft.headingDeg : aircraft.trackDeg
+                        if (Safe.number(angle)) bits.push(strings.t(hdg?"heading":"track")+" "+("00"+Math.round(angle)%360).slice(-3)+"°")
+                        if (Safe.number(aircraft.verticalFpm)) bits.push((aircraft.verticalFpm>0?"+":"")+Math.round(aircraft.verticalFpm/10)*10+" ft/min")
+                        return bits.join("  ·  ")
+                    }
+                    font.pixelSize:Style.font.bodySmall
+                }
+            }
+        }
+
         PlainText {
             Layout.fillWidth:true
             text: !aircraft ? "" : strings.t("details.position")
@@ -135,7 +181,7 @@ ColumnLayout {
         opacity:.72
     }
     Ui.Button {
-        visible:!root.settingsMode
+        visible:!root.settingsMode && root.fresh
         objectName:"openDefaultTracker"
         Layout.fillWidth:true
         text:strings.t("links.open").arg(trackerPicker.currentLabel())
@@ -145,7 +191,7 @@ ColumnLayout {
         onClicked:if (svc) svc.visit(svc.defaultTracker)
     }
     RowLayout {
-        visible:!root.settingsMode
+        visible:!root.settingsMode && root.fresh
         Layout.fillWidth:true
         Ui.Button { objectName:"openFr24"; visible:trackerPicker.value !== "fr24"; Layout.fillWidth:true; text:strings.t("links.fr24"); bordered:true; focusable:true; enabled:root.fresh; onClicked:if(svc) svc.visit("fr24") }
         Ui.Button { objectName:"openAdsbx"; visible:trackerPicker.value !== "adsbx"; Layout.fillWidth:true; text:strings.t("links.adsbx"); bordered:true; focusable:true; enabled:root.fresh; onClicked:if(svc) svc.visit("adsbx") }
@@ -166,6 +212,27 @@ ColumnLayout {
         }
         font.pixelSize:Style.font.bodySmall
         opacity:.72
+    }
+    PlainText {
+        visible:!root.settingsMode && !!root.atcHint
+        Layout.fillWidth:true
+        font.pixelSize:Style.font.bodySmall
+        text:strings.t(aircraft && aircraft.confidence==="moderate" ? "radio.moderate" : "radio.limited")
+        opacity:.78
+    }
+    PlainText {
+        objectName:"nextRadio"
+        visible:!root.settingsMode && !!root.forecast && !!root.atcHint && !!Safe.atcHint(root.forecast.hint,root.forecast.code)
+        Layout.fillWidth:true
+        font.pixelSize:Style.font.bodySmall
+        color:Commons.Color.accent
+        text: {
+            var f=root.forecast
+            if (!f) return ""
+            var mhz=Safe.frequency(f.mhz)
+            return strings.t("radio.next").arg(Safe.plain(f.code,4))+" · "+strings.t("role."+f.hint,"ATC")
+                +(mhz ? " · "+mhz+" MHz" : "")
+        }
     }
     PlainText {
         objectName:"liveAtcCoverage"
@@ -220,6 +287,33 @@ ColumnLayout {
         Layout.fillWidth:true
         text:strings.t("alerts.wideUnavailable")
         font.pixelSize:Style.font.bodySmall
+    }
+    ColumnLayout {
+        objectName:"flightSummary"
+        property var recap: svc ? svc.summary : null
+        id: summaryBox
+        visible: !root.settingsMode && !root.demo && !!recap && !root.following
+        Layout.fillWidth:true
+        spacing:Style.space(5)
+        PlainText {
+            Layout.fillWidth:true
+            color:Commons.Color.accent
+            font.bold:true
+            text: !summaryBox.recap ? "" : strings.t("summary.title").arg(summaryBox.recap.label)
+                + (summaryBox.recap.airport ? strings.t("summary.near").arg(summaryBox.recap.airport) : "")
+        }
+        PlainText {
+            Layout.fillWidth:true
+            font.pixelSize:Style.font.bodySmall
+            text: !summaryBox.recap ? "" : strings.t("summary.stats").arg(summaryBox.recap.minutes)
+                .arg(summaryBox.recap.peak >= -2000 ? I18n.formatNumber(Math.round(summaryBox.recap.peak),0)+" ft" : "—")
+                .arg(Qt.formatTime(new Date(summaryBox.recap.time*1000),"HH:mm"))
+        }
+        RowLayout {
+            Layout.fillWidth:true
+            Ui.Button { Layout.fillWidth:true; text:strings.t("links.adsbx"); bordered:true; onClicked:svc.openSummary() }
+            Ui.Button { objectName:"dismissSummary"; text:strings.t("dismiss"); onClicked:{svc.summary=null; svc.landedLabel=""} }
+        }
     }
     Ui.Button {
         visible:!root.settingsMode
@@ -321,9 +415,29 @@ ColumnLayout {
             onChanged:function(value) { root.alertRangeError = !root.changeAlertRange("watchAnyRange", value === "any") }
         }
         PlainText { Layout.fillWidth:true; text:strings.t("alerts.watchPrivacy"); font.pixelSize:Style.font.bodySmall; opacity:.72 }
+        ColumnLayout {
+            objectName:"flightOptions"
+            Layout.fillWidth:true
+            PlainText { text:strings.t("preferences"); font.bold:true; color:Commons.Color.accent }
+            Repeater {
+                objectName:"optionList"
+                model:["showTrend","expireFollow","notifyAirborne","notifyEntry","notifyEmergency","notifyLanding","notifyRestored","notifyRadio"]
+                Ui.Toggle {
+                    required property string modelData
+                    objectName:modelData
+                    Layout.fillWidth:true
+                    label:strings.t("option."+modelData)
+                    checked:Safe.option(svc ? svc.settings : null,modelData)
+                    enabled:root.changeOption!==null
+                    onClicked:root.optionError=!root.changeOption(modelData,!checked)
+                }
+            }
+            PlainText { Layout.fillWidth:true; text:strings.t("option.privacy"); font.pixelSize:Style.font.bodySmall; opacity:.8 }
+            PlainText { visible:root.optionError; text:strings.t("option.error") }
+        }
         PlainText { Layout.fillWidth:true; visible:root.alertRangeError; text:strings.t("alerts.rangeError") }
     }
-    PlainText { Layout.fillWidth:true; text:strings.t("coverage"); font.pixelSize:Style.font.bodySmall; opacity:.72 }
+    PlainText { visible:root.settingsMode; Layout.fillWidth:true; text:strings.t("coverage"); font.pixelSize:Style.font.bodySmall; opacity:.72 }
     RowLayout {
         visible: root.configured && !root.demo && !root.showHome
         Layout.fillWidth:true

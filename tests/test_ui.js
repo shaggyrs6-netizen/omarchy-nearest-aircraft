@@ -70,3 +70,28 @@ assert.equal(ui.liveAtcDirectoryChecked('kmia'), true);
 assert.equal(ui.liveAtcDirectoryChecked('ksea'), false);
 assert.equal(ui.liveAtcUrl(undefined), '');
 assert.equal(ui.liveAtcUrl('https://example.com'), '');
+
+for (const key of ['notifyLanding','notifyEmergency','notifyAirborne','notifyEntry','showTrend']) {
+  assert(ui.option({},key));
+  assert(!ui.option({[key]:false},key));
+}
+assert(!ui.option(null,'notifyRadio'));
+assert(!ui.option(null,'expireFollow'));
+assert(!ui.option({},'constructor'));
+assert(!ui.frequency('120.500<svg>'));
+assert(!ui.safeId('<img src=x>'));
+const received=[], contacts={};
+function report(rows,t) {
+  ui.observeContacts(contacts,rows,t,{ready:true},(type,id,text)=>received.push([type,id,text]));
+}
+report([['abc123','N123AB','outside','',100]],100);
+report([['abc123','N123AB','inside','',110],['abc123','N123AB','outside','',108]],110);
+report([['abc123','N123AB','inside','',111]],111);
+assert.equal(received.length,1);
+assert.equal(received[0][0],'notifyEntry');
+report([['abc123','<img>','inside','7700',120],['abcdef','N777','inside','7500',30]],120);
+assert.equal(received.length,2);
+assert.equal(received[1][2],'ABC123 · 7700');
+report([['abc123','N123AB','inside','7700',121]],121);
+assert.equal(received.length,2);
+console.log('Flight settings, notification transitions, stale reports and markup safety passed');

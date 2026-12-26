@@ -23,7 +23,27 @@ ShellRoot {
                     compare(service.aircraft.hex, "abc123")
                     compare(service.aircraft.distanceMi, 800)
                     compare(service.data.tail, "N123AB")
+                    var events=[]
+                    service.alertRequested.connect(function(kind, details) { events.push(kind) })
                     var original = service.data
+                    service.observeFlight({configured:true,state:"ok",contacts:[["aaaaaa","N123AB","ground","",service.now-9]]})
+                    var airborne={configured:true,state:"ok",contacts:[["aaaaaa","N123AB","inside","7700",service.now-1]]}
+                    service.observeFlight(airborne)
+                    service.observeFlight(airborne)
+                    compare(events.join(","),"notifyEmergency,notifyAirborne,notifyEntry")
+                    service.settings={rangeMiles:20,watchTails:"N123AB",notifyRestored:true,notifyRadio:true,expireFollow:true}
+                    var resumed=Object.assign({},original,{flightState:"reacquired",followed:Object.assign({},original.followed,{radioMHz:"120.500",altitudeFt:12000})})
+                    service.observeFlight(resumed)
+                    service.observeFlight(resumed)
+                    compare(events.length,4)
+                    compare(events[3],"notifyRestored")
+                    resumed.flightState="airborne"
+                    resumed.followed.radioMHz="123.900"
+                    service.observeFlight(resumed)
+                    compare(events.length,4)
+                    service.observeFlight(resumed)
+                    compare(events[4],"notifyRadio")
+                    verify(service.noticeKey==="follow.reacquired")
                     var interim = Object.assign({}, original, {partial:true, followed:null})
                     service.apply(JSON.stringify(interim))
                     compare(service.aircraft.hex, "abc123")
@@ -55,6 +75,34 @@ ShellRoot {
                     service.toggleFollow()
                     tryVerify(() => service.data.starts === 3, 5000)
                     verify(!service.following && service.fresh)
+                    service.toggleFollow()
+                    tryVerify(() => service.data.starts === 4 && service.pinned !== null, 5000)
+                    var ground = Object.assign({}, service.data, {flightState:"possibleLanding",
+                        lastContactAt:service.now, followed:null, partial:true})
+                    service.apply(JSON.stringify(ground))
+                    verify(!service.fresh && service.possibleLanding && service.following)
+                    service.apply(JSON.stringify(Object.assign({}, ground, {flightState:"landed"})))
+                    verify(service.following)
+                    service.apply(JSON.stringify(Object.assign({}, ground, {flightState:"landed", partial:false})))
+                    verify(!service.following && service.fresh)
+                    compare(service.aircraft.hex, "bbbbbb")
+                    compare(service.landedLabel, "TEST")
+                    compare(service.summary.address,"abc123")
+                    compare(events[5],"notifyLanding")
+                    verify(!service.readerOptions.includes("--follow-stdin"))
+                    service.toggleFollow()
+                    service.previousMiss=service.now-20
+                    service.missingSeconds=890
+                    service.observeFlight({flightState:"searching",followUnavailable:true})
+                    verify(service.following)
+                    service.previousMiss=service.now-20
+                    service.observeFlight({flightState:"searching"})
+                    verify(!service.following)
+                    compare(service.noticeKey,"follow.expired")
+                    service.data=original
+                    service.toggleFollow()
+                    service.settings = {rangeMiles:20, demoMode:true}
+                    tryVerify(() => !service.following && service.demo, 5000)
                 } else if (scenario === "pause") {
                     tryVerify(() => service.data.starts === 1, 5000)
                     verify(service.setEnabled(false))

@@ -23,7 +23,18 @@ def sample(lat, lon, altitude, track=None, rate=None, watched=False, home=miami)
                                   {'N123AB'} if watched else (), (), alerts_only=watched)
     return selected
 
+# Three synthetic fixes on a steady inbound course over South Florida.
+track = nearest.FlightTrack()
+for step in (2,1,0):
+    stamp = now - 10*step
+    reports = nearest.PollReports(miami,20,(),(),False,False,'abc123',track)
+    reports.add({'now':stamp*1000,'ac':[dict(hex='abc123',lat=25.70-.005*step,lon=-80.16+.0068*step,
+                r='N123AB',t='GLF6',flight='TEST23',alt_baro=4000+183*step,seen_pos=0,track=310,gs=170,baro_rate=-1100)]},stamp,'nearby')
+    _, arrival = reports.select(stamp)
+    track.observe(stamp,reports.selected,0)
+
 print(json.dumps({
+    'trend':arrival,
     'miamiArrival': sample(25.70, -80.16, 4000, 310, -700),
     'floridaOverflight': sample(25.9, -80.44, 35000),
     'distantWatched': sample(33.64954, -84.32, 3200, 270, -700, watched=True),

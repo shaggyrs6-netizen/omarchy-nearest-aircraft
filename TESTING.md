@@ -1,4 +1,4 @@
-# Test Nearest Aircraft · v0.3.0-beta.2
+# Test Nearest Aircraft · v0.3.0-beta.3
 
 ## Try the ZIP on Omarchy
 
@@ -21,6 +21,15 @@ Extract the ZIP. In a terminal inside the extracted folder containing manifest.j
 ```
 
 Set a location in the popup. A nearby public landmark works. ADSB.fi receives an approximate search centre. Middle-click for range and alert settings. To end the trial, stop following, pause polling and run `omarchy plugin disable shaggyrs6.nearest-aircraft`. This leaves the files and settings in place.
+
+## Beta 3 flight checks
+
+1. Run `omarchy restart shell` after updating. Middle-click to check saved preferences and individual alert switches. Toggle the trend arrow during a climb or descent.
+2. Follow a flight. Check speed, heading or track, vertical rate and phase. During a natural gap look for last contact and automatic recovery on the same address. The optional timeout counts successful missing-position checks only.
+3. Watch for a possible landing. Three distinct ground fixes over at least 20 seconds should return the bar to normal. Check the last flight summary, tracker link and Dismiss button. A go-around before confirmation should keep following.
+4. Compare the US frequency estimate and possible next facility during a steady approach and a turn. Report whether you heard the handoff. Memphis can show an estimate with a no-feed message.
+5. Test one notification type at a time. Verify duplicates are suppressed. A watched takeoff requires ground coverage. Do not simulate emergency codes on real equipment.
+6. Restart the shell. The temporary selection, history and summary should disappear. Preferences should persist.
 
 ## Beta 2 reliability checks
 

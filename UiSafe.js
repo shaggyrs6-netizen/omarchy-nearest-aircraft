@@ -107,3 +107,46 @@ function liveAtcUrl(hint, facility) {
 function liveAtcDirectoryChecked(directory) {
     return ["kbna", "katl", "kmia", "zma", "zme", "ztl"].includes(directory)
 }
+
+// Session-only preferences and event transitions. No shell command strings.
+var options = {showTrend:true, notifyAirborne:true, notifyEntry:true, notifyEmergency:true,
+               notifyLanding:true, notifyRestored:false, notifyRadio:false, expireFollow:false}
+function option(settings, key) {
+    return Object.prototype.hasOwnProperty.call(options,key)
+        && (settings && typeof settings[key] === "boolean" ? settings[key] : options[key])
+}
+function safeId(value) {
+    return typeof value === "string" && /^[A-Z0-9][A-Z0-9-]{0,23}$/.test(value) ? value : ""
+}
+function frequency(value) {
+    return typeof value === "string" && /^1(?:1[89]|2[0-9]|3[0-6])\.[0-9]{3}$/.test(value) ? value : ""
+}
+function observeContacts(memory, rows, now, settings, emit) {
+    // Coalesce endpoint overlap before evaluating any transitions.
+    var latest = {}
+    for (var r of rows.slice(0,64)) {
+        if (!Array.isArray(r) || !/^~?[a-f0-9]{6}$/.test(r[0]) || !number(r[4])
+            || now-r[4]>20 || r[4]-now>5 || !["inside","outside","ground"].includes(r[2])) continue
+        if (!latest[r[0]] || latest[r[0]][4] <= r[4]) latest[r[0]]=r
+    }
+    for (var key of Object.keys(memory)) if (now-memory[key].time>600) delete memory[key]
+    for (var address of Object.keys(latest)) {
+        var row=latest[address], tail=safeId(row[1]), zone=row[2], squawk=row[3]
+        var previous=memory[address]
+        if (previous && previous.time>=row[4]) continue
+        if (["7500","7600","7700"].includes(squawk) && (!previous || previous.squawk!==squawk))
+            emit("notifyEmergency",address, (tail || address.toUpperCase())+" · "+squawk)
+        if (tail && previous && previous.tail===tail && zone!=="ground") {
+            if (previous.zone==="ground") emit("notifyAirborne",address,tail)
+            if (zone==="inside" && previous.zone!=="inside") emit("notifyEntry",address,tail)
+        } else if (tail && !previous && zone==="inside" && settings.ready) {
+            emit("notifyEntry",address,tail)
+        }
+        memory[address]={time:row[4],zone:zone,tail:tail,squawk:squawk}
+    }
+    var keys=Object.keys(memory)
+    if (keys.length>128) {
+        keys.sort(function(a,b){return memory[a].time-memory[b].time})
+        for (var k of keys.slice(0,keys.length-128)) delete memory[k]
+    }
+}
